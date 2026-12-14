@@ -1,0 +1,55 @@
+# Hermes Activity
+
+One review queue for chats across the agents and machines connected to **Hermes Desktop**. See what needs you, what's still running and which replies you haven't finished reviewing, without remembering which agent you asked.
+
+<img src="docs/activity.png" alt="Hermes Activity showing five replies from two machines, with project names and a collapsed Settled section" width="340">
+
+Real Desktop pane with synthetic conversations, machines and projects. This is a community plugin built on the [official Hermes Desktop Plugin SDK](https://hermesagent.com/docs/developer-guide/desktop-plugin-sdk), not a Nous Research product or a fork. No backend plugin, additional API key, account or model required.
+
+## Install once on the desktop
+
+In **Hermes Market → Plugins → Install from Git**, enter `https://github.com/Zeus-Deus/hermes-activity` and select **Desktop**. Review the source and install. The plugin runs inside Desktop; don't install it separately on your agents or gateways. Use a recent upstream version with the multi-connection Desktop SDK. The browser dashboard and terminal client are not supported.
+
+**One-line install** (alternative to Install from Git; POSIX shell and Python 3, standard Desktop home). Downloads just the reviewed `plugin.js`, verifies its SHA-256 before writing and refuses to replace an existing installation. No shell script is piped into an interpreter.
+
+```sh
+python3 -c 'import hashlib,pathlib,sys,urllib.request; p=pathlib.Path.home()/".hermes/desktop-plugins/hermes-activity"; b=urllib.request.urlopen("https://raw.githubusercontent.com/Zeus-Deus/hermes-activity/main/plugin.js",timeout=30).read(); hashlib.sha256(b).hexdigest()=="66f2f23c872c42853a8d0a0f79ef42b209fd7efa7301a75c24dd951b95aae300" or sys.exit("Checksum mismatch: check the latest README"); p.mkdir(parents=True); (p/"plugin.js").write_bytes(b)'
+```
+
+Open the command palette with **Ctrl+K** (⌘K on macOS) and choose **Show Hermes Activity**. If it isn't listed yet, run **Reload desktop plugins** or restart Desktop. Check the toggle in Hermes Market if you previously disabled the plugin. For a custom Desktop home, use the app installer instead.
+
+**One-line uninstall** for the one-file command above:
+
+```sh
+python3 -c 'import pathlib,sys; p=pathlib.Path.home()/".hermes/desktop-plugins/hermes-activity"; f=p/"plugin.js"; not p.is_symlink() and not f.is_symlink() and f.read_bytes().startswith(b"// Hermes Activity ") or sys.exit("Not a standalone Activity install"); f.unlink(); p.rmdir()'
+```
+
+For Git installs use **Hermes Market → Plugins → Installed → Hermes Activity → Uninstall**. You can also just toggle it off. Neither method deletes any chat, changes a gateway or stops a running agent. Desktop may retain plugin preferences and review receipts. The command intentionally refuses recursive deletion and leaves unrelated files alone.
+
+## Working with Activity
+
+- **Switch views:** use **Ctrl+Alt+A** (⌘⌥A on macOS, rebindable in Desktop) or the palette. **Activity ⌄ → Chats** returns to the real Chats tree. Desktop owns the native Chats heading and any dock tabs; plugins cannot currently put the reverse dropdown on that heading. The shortcut works from either view.
+- **First use:** the first successful scan brings in live work and up to five recent unread replies from the last 24 hours across the responding agents. Older conversations are not marked read, settled or archived. Search to add one manually, or send another message from Chats. The next sync picks up changed conversations in the scanned window.
+- **Needs you / Working:** waiting for your input, an active turn, delegated work and background jobs. The native status dot belongs to Hermes. Activity groups by routed live snapshots, not the age of an open chat. During a connection problem, check **Status unavailable** or the refresh notice rather than assuming a turn finished.
+- **Ready for review / Settled:** opening a reply is not settling it. Hover a review row and click the checkmark to settle the current turn. Expand **Settled** to restore it. A new turn brings it back. Settlement does not archive a chat, cancel work or change a pull request.
+- **Header controls:** double checkmark, filters, search, in that order. The checkmark appears for unread review results; it acknowledges the current matching set, not your whole history. Chats keeps Hermes's own mark-all, filters and search. Filters here scope by machine, status and Bot Chats. Search matches titles, agents, machines, projects, branches and models, not full transcripts.
+- **New chat:** search for an agent by name or machine, then select it or press Enter. **Bot Chat** or **Shift+Enter** reopens the existing permanent conversation on that agent's machine. If there isn't one, open it in Hermes first. Activity never creates a replacement Bot Chat. Responses and follow-ups appear in the normal Hermes transcript.
+- **Appearance:** Activity uses the host's UI components, theme colors, typography, avatars, localized status text and session density. Projects are shown when available, with a repository name as fallback. Hover or keyboard-focus a row for details. Branches are opt-in inline. Use **Filters → Simple labels** for the shorter Hermes vocabulary: the SDK doesn't expose the global Simple/Advanced setting. No live PR/CI badges or automatic settlement on merge in this version.
+
+## Scope and privacy
+
+The pane uses Hermes's own connection routes and can wake connected backends to check live status. It reads a window of up to 500 persisted chats per agent, plus existing canonical Bot Chat and live data when available. It refreshes on opening, activity changes and periodically while mounted (nominally every 10 seconds). Filters → Refresh requests another scan. Very old chats outside the window, older gateway versions or disconnected agents may not report all changes. For full history use Chats. A row can show the first line of the saved preview if the chat has no title.
+
+There is no telemetry, service or direct GitHub access in the plugin. Its local Desktop storage holds identifiers, message-count receipts, review/read flags, baseline times and display options, not transcripts. Read actions use Hermes's shared unread API when the ID is unambiguous. The app still handles navigation, read markers, session creation, permissions and message storage.
+
+## Development
+
+Node 22 or newer. No npm dependencies or compilation step for users. Edit `src/`, run `node build.mjs`, then run:
+
+```sh
+node --test tests/*.test.mjs && node build.mjs --check && node --input-type=module --check < plugin.js
+```
+
+The optional `node tests/desktop.cjs` smoke test requires Playwright (`PLAYWRIGHT_MODULE` may point to an existing installation), an English, **disposable** upstream Portal Desktop with Activity installed and a loopback-only dev CDP endpoint. Set `ACTIVITY_TEST_PROFILE=disposable`, `DESKTOP_CDP` and `DESKTOP_TEST_ORIGIN` to the isolated test instance. Seed a second test connection called Studio with a chat **Inspect the build cache** containing the message **Where is the cache growing?**, and a local **Map the plugin API** chat. The smoke test changes only test-instance state. Never run this against a personal profile.
+
+Tested on Linux in an isolated upstream Hermes Desktop source build (`2e63d5f9637`) with local and remote test backends. UI integration is tested separately from the automated queue and routing tests. No private Desktop patches are needed.

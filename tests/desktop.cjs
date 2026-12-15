@@ -30,6 +30,41 @@ async function test() {
   await noDuplicateHeader()
   const button = (name) => pane.getByRole('button', { name, exact: true })
   await button('Search chats').waitFor()
+  // Compare both views in the same window and theme. Read and filter counts can
+  // differ between views, but the right-aligned controls should never move.
+  const chrome = (root, native) => root.evaluate((el, native) => {
+    const box = el.getBoundingClientRect()
+    function surface(node) {
+      const style = getComputedStyle(node)
+      return [style.backgroundColor, style.backgroundImage, style.borderRadius]
+    }
+    function control(node) {
+      const rect = node.getBoundingClientRect()
+      return [rect.x - box.x, rect.y - box.y, rect.width, rect.height, ...surface(node)]
+    }
+    const row = el.querySelector(native ? '.portal-new-session' : '.ha-start')
+    const tools = el.querySelectorAll(native ? '[data-slot="portal-sidebar-head-actions"] button' : '.ha-head button:not(.ha-title)')
+    return {
+      panel: surface(el),
+      row: control(row),
+      actions: [...tools].reverse().map((button) => [
+        ...control(button), button.querySelector('svg')?.getBoundingClientRect().width,
+      ]),
+    }
+  }, native)
+  await page.mouse.move(0, 0)
+  const activity = await chrome(pane, false)
+  await button('Switch sidebar view').click()
+  await page.getByRole('menuitem', { name: 'Chats', exact: true }).click()
+  const chats = page.locator('.portal-sidebar[data-tour="sessions-sidebar"]:visible')
+  await chats.locator('.portal-new-session:visible').waitFor()
+  const native = await chrome(chats, true)
+  assert.deepEqual(activity.panel, native.panel, 'Match the native sidebar surface')
+  assert.deepEqual(activity.row, native.row, 'Match the native New chat row')
+  const shared = Math.min(activity.actions.length, native.actions.length)
+  assert.ok(shared >= 2, 'Expected search and filters at desktop width')
+  assert.deepEqual(activity.actions.slice(0, shared), native.actions.slice(0, shared))
+  await show()
   await button('Filters').click()
   await page.getByText('Show branch', { exact: true }).first().click()
   await page.getByRole('menu').waitFor({ state: 'hidden' })

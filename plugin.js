@@ -312,6 +312,11 @@ const style = `
  --brand:var(--portal-text-brand,var(--ui-accent));
  --hover:var(--portal-sidebar-hover,var(--ui-control-active-background));
  --line:var(--ui-stroke-secondary); --gap:.45rem;
+ --control:var(--portal-radius-control,3px);
+ --action:var(--portal-sidebar-action,var(--hover));
+ --press:var(--portal-sidebar-press,var(--hover));
+ --rim:var(--portal-sidebar-action-rim,var(--line));
+ --ring:var(--portal-focus-ring-width,2px) solid var(--portal-focus-ring-color,var(--brand));
  height:100%; min-height:0; display:flex; flex-direction:column; position:relative;
  font: .875rem/1.35 var(--portal-font-body,sans-serif); color:var(--ui-text-primary);
  container:activity / inline-size;
@@ -319,16 +324,28 @@ const style = `
 [data-hermes-activity] button {cursor:pointer; -webkit-app-region:no-drag}
 [data-hermes-activity] button:disabled {opacity:.48;cursor:default}
 [data-hermes-activity] button:focus-visible {outline:2px solid var(--brand);outline-offset:-2px}
-[data-hermes-activity] .ha-head {display:flex;align-items:center;gap:.25rem;padding:var(--portal-sidebar-head-top,1rem) var(--portal-sidebar-head-end,1rem) var(--portal-sidebar-head-bottom,1rem) var(--portal-sidebar-head-start,1rem)}
-[data-hermes-activity] .ha-title {display:flex;align-items:center;gap:.45rem;margin-right:auto;font:var(--portal-weight-display,300) var(--portal-sidebar-wordmark-size,1.8rem)/var(--portal-sidebar-wordmark-line,2.2rem) var(--portal-font-display,sans-serif);letter-spacing:var(--portal-sidebar-wordmark-tracking,-.04em)}
-[data-hermes-activity] .ha-title svg {color:var(--muted)}
-[data-hermes-activity] .ha-head button:not(.ha-title) {width:2rem;height:2rem;border-radius:.5rem;color:var(--ui-text-secondary)}
-[data-hermes-activity] .ha-head button[aria-pressed=true] {color:var(--brand);background:var(--hover)}
-[data-hermes-activity] .ha-pad {margin:0 var(--portal-sidebar-gutter,1rem) .6rem}
-[data-hermes-activity] .ha-start {display:flex;border-radius:.7rem;align-items:center;background:var(--portal-sidebar-card,var(--hover));border:1px solid var(--line);overflow:hidden}
-[data-hermes-activity] .ha-start button {display:flex;justify-content:center;align-items:center;gap:.45rem;min-height:2.55rem;font-size:.875rem;flex:1;font-weight:500}
-[data-hermes-activity] .ha-start button+button {border-left:1px solid var(--line);color:var(--ui-text-secondary)}
-[data-hermes-activity] .ha-start button:hover,[data-hermes-activity] .ha-row:hover,[data-hermes-activity] .ha-action:hover,[data-hermes-activity] .ha-row:focus-within {background:var(--hover)}
+/* Header: Chats' own insets. Native takes its last 12px from the column gap; this pane has no
+   column gap, so the full bottom inset stays here and the split still starts 90px down. */
+[data-hermes-activity] .ha-head {display:flex;flex-shrink:0;align-items:flex-start;justify-content:space-between;gap:var(--portal-sidebar-action-gap,.625rem);padding:var(--portal-sidebar-head-top,1rem) var(--portal-sidebar-head-end,1rem) var(--portal-sidebar-head-bottom,1rem) var(--portal-sidebar-head-start,1rem)}
+[data-hermes-activity] .ha-title {display:flex;min-width:0;align-items:center;gap:.5rem;margin-right:auto;color:var(--ui-text-primary);font:var(--portal-weight-display,300) var(--portal-sidebar-wordmark-size,1.8rem)/var(--portal-sidebar-wordmark-line,2.2rem) var(--portal-font-display,sans-serif);letter-spacing:var(--portal-sidebar-wordmark-tracking,-.04em)}
+[data-hermes-activity] .ha-title span {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+[data-hermes-activity] .ha-title svg {flex:none;color:var(--muted)}
+[data-hermes-activity] .ha-tools {display:flex;flex-shrink:0;align-items:center;gap:.25rem;-webkit-app-region:no-drag}
+/* The 30px square on the action fill that Chats gives mark read, filter and search. */
+[data-hermes-activity] :is(.ha-tools,.ha-find) button {width:var(--portal-sidebar-search-button,1.875rem);height:var(--portal-sidebar-search-button,1.875rem);min-width:0;flex-shrink:0;padding:0;border-radius:var(--control);background:var(--action);color:var(--ui-text-secondary)}
+[data-hermes-activity] :is(.ha-tools,.ha-find,.ha-start) button svg {width:1rem;height:1rem;flex:none}
+[data-hermes-activity] :is(.ha-tools,.ha-find) button:hover {background:var(--hover);color:var(--ui-text-primary)}
+[data-hermes-activity] :is(.ha-tools,.ha-find) button:is([aria-pressed=true],[aria-expanded=true],[data-state=open]) {background:var(--press);color:var(--ui-text-primary)}
+[data-hermes-activity] :is(.ha-tools,.ha-find,.ha-start) button:focus-visible {outline:var(--ring);outline-offset:var(--portal-focus-ring-inset,-2px);box-shadow:none}
+[data-hermes-activity] .ha-pad {margin:0 var(--portal-sidebar-gutter,1rem) var(--portal-sidebar-actions-gap,.75rem)}
+/* New chat's slab: 40px, the control radius, the action fill and no rim. Two actions share it,
+   split by the rule native draws before its agent picker. */
+[data-hermes-activity] .ha-start {display:flex;flex-shrink:0;min-height:var(--portal-row-panel,2.5rem);border-radius:var(--control);background:var(--action);overflow:hidden}
+[data-hermes-activity] .ha-start > button {display:flex;flex:1 1 auto;min-width:0;height:auto;align-items:center;justify-content:flex-start;gap:var(--portal-sidebar-action-gap,.625rem);padding:0 var(--portal-sidebar-action-pad,.75rem);border-radius:0;background:transparent;color:var(--ui-text-primary);font:var(--portal-sidebar-action-weight,500) var(--portal-type-ui-size,.875rem)/var(--portal-sidebar-row-line,1.25rem) var(--portal-font-body,sans-serif)}
+[data-hermes-activity] .ha-start > button > span {min-width:0;overflow:hidden;text-align:start;text-overflow:ellipsis;white-space:nowrap}
+[data-hermes-activity] .ha-start > button + button {flex:0 1 auto;border-inline-start:1px solid var(--rim)}
+[data-hermes-activity] .ha-start > button:hover,[data-hermes-activity] .ha-row:hover,[data-hermes-activity] .ha-action:hover,[data-hermes-activity] .ha-row:focus-within {background:var(--hover)}
+[data-hermes-activity] .ha-start > button:active {background:var(--press)}
 [data-hermes-activity] .ha-list {overflow:auto;min-height:0;flex:1;scrollbar-width:thin;padding:0 var(--portal-sidebar-gutter,1rem) .7rem}
 [data-hermes-activity] .ha-group {width:100%;display:flex;align-items:center;gap:.45rem;color:var(--muted);font:500 .8rem/1.3 var(--portal-font-signal,monospace);padding:1rem .7rem .55rem}
 [data-hermes-activity] .ha-group span {background:var(--portal-sidebar-card,var(--hover));font-size:.72rem;border-radius:.4rem;padding:.08rem .36rem}
@@ -354,8 +371,9 @@ const style = `
 [data-hermes-activity] .ha-row:has(.ha-action) .ha-label {padding-right:.25rem}
 [data-hermes-activity] .ha-note {padding:1rem .7rem;color:var(--muted);font-size:.83rem;line-height:1.5}
 [data-hermes-activity] .ha-link {color:var(--brand);font-size:.8rem;margin:.5rem .7rem;text-align:left}
-[data-hermes-activity] .ha-find {display:flex;align-items:center;gap:.25rem}
-[data-hermes-activity] .ha-find input {flex:1;min-width:0}
+/* Search takes the split's 40px row on a rim instead of a fill, so the list under it never moves. */
+[data-hermes-activity] .ha-find {display:flex;flex-shrink:0;align-items:center;gap:.25rem}
+[data-hermes-activity] .ha-find input {flex:1;min-width:0;height:var(--portal-row-panel,2.5rem);padding-inline:var(--portal-sidebar-action-pad,.75rem);border:1px solid var(--rim);border-radius:var(--control);font-size:var(--portal-type-ui-size,.875rem);line-height:1.4}
 [data-hermes-activity] .ha-filter {display:flex;justify-content:space-between;font-size:.8rem;align-items:center;color:var(--brand);gap:.5rem}
 [data-hermes-activity] .ha-notice {display:flex;align-items:center;gap:.5rem;padding:.5rem .7rem;font-size:.8rem;color:var(--ui-text-secondary);background:var(--hover);border-radius:.5rem}
 [data-hermes-activity] .ha-notice button {margin-left:auto;color:var(--brand)}
@@ -375,7 +393,9 @@ const style = `
 .hermes-activity-card .ha-tip-state {border-top:1px solid var(--ui-stroke-secondary);margin-top:.3rem;padding-top:.57rem;color:var(--ui-text-secondary);font-size:.77rem}
 :root[data-portal-sidebar=slim] [data-hermes-activity] .ha-open {padding-block:.24rem}
 @media (hover:none) { [data-hermes-activity] .ha-action {opacity:1;pointer-events:auto} [data-hermes-activity] .ha-row:has(.ha-action) .ha-open {padding-right:2.25rem} [data-hermes-activity] .ha-row:has(.ha-action) .ha-label {padding-right:0} [data-hermes-activity] .ha-row:has(.ha-action) .ha-time {visibility:visible!important} }
-@container activity (max-width:290px) { [data-hermes-activity] .ha-head {padding:1rem .65rem} [data-hermes-activity] .ha-list {padding-inline:.4rem} [data-hermes-activity] .ha-pad {margin-inline:.4rem} [data-hermes-activity] .ha-title {font-size:1.5rem} [data-hermes-activity] .ha-start button {font-size:.8rem} }
+@container activity (max-width:290px) { [data-hermes-activity] .ha-list {padding-inline:.4rem} }
+@container activity (max-width:270px) { [data-hermes-activity] .ha-title {font-size:1.5rem} }
+@container activity (max-width:250px) { [data-hermes-activity] .ha-start > button {gap:.375rem;padding-inline:.5rem} }
 `
 const icon = (name, size = 16) => h(icons[name], { size, 'aria-hidden': true })
 const tool = (title, onClick, child, active) =>
@@ -553,7 +573,7 @@ function picker(kind, agents, query, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.1.1',
+  version: '0.1.2',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -783,7 +803,7 @@ export default {
               title: t.sidebar.filter?.filters || 'Filters',
               'aria-pressed': !!(machine || status || prefs.hideBots),
             },
-            icon('Filter2'),
+            h(Codicon, { name: 'list-filter', size: '1rem', 'aria-hidden': true }),
           ),
         ),
         h(
@@ -827,16 +847,26 @@ export default {
           { asChild: true },
           h(
             'button',
-            { className: 'ha-title', 'aria-label': 'Switch sidebar view' },
-            'Activity',
+            { className: 'ha-title', type: 'button', 'aria-label': 'Switch sidebar view' },
+            h('span', null, 'Activity'),
             icon('ChevronDown'),
           ),
         ),
+        // The same width and trailing check as the Chats heading's own menu.
         h(
           DropdownMenuContent,
-          { align: 'start', style: { minWidth: 155 } },
-          item(t.simplifiedAgents?.chats || 'Chats', () => host.revealPane('sessions')),
-          item('Activity', () => {}, true),
+          { align: 'start', className: 'min-w-40' },
+          h(
+            DropdownMenuItem,
+            { onSelect: () => host.revealPane('sessions') },
+            t.simplifiedAgents?.chats || 'Chats',
+          ),
+          h(
+            DropdownMenuItem,
+            { 'aria-current': 'true' },
+            'Activity',
+            h(icons.Check, { size: 16, className: 'ml-auto', 'aria-hidden': true }),
+          ),
         ),
       )
       const concerns = [
@@ -856,6 +886,8 @@ export default {
       return h(
         'div',
         {
+          // Let the host stylesheet resolve the texture URL relative to its own assets.
+          className: 'portal-sidebar',
           'data-hermes-activity': '',
           style: { '--gap': { compact: '.38rem', comfortable: '.57rem', detailed: '.7rem' }[density] },
           onKeyDown: (e) => {
@@ -870,19 +902,23 @@ export default {
           'div',
           { className: 'ha-head' },
           title,
-          !choosing &&
-            unread.length > 0 &&
+          h(
+            'div',
+            { className: 'ha-tools' },
+            !choosing &&
+              unread.length > 0 &&
+              tool(
+                'Mark visible replies as read',
+                () => markRead(unread),
+                h(Codicon, { name: 'check-all', size: '1rem', 'aria-hidden': true }),
+              ),
+            filters,
             tool(
-              'Mark visible replies as read',
-              () => markRead(unread),
-              h(Codicon, { name: 'check-all', size: '1rem' }),
+              mode === 'search' ? 'Close search' : t.sidebar.searchAria || 'Search chats',
+              () => view(mode === 'search' ? '' : 'search'),
+              icon('Search'),
+              mode === 'search',
             ),
-          filters,
-          tool(
-            mode === 'search' ? 'Close search' : t.sidebar.searchAria || 'Search chats',
-            () => view(mode === 'search' ? '' : 'search'),
-            icon('Search'),
-            mode === 'search',
           ),
         ),
         mode
@@ -909,8 +945,18 @@ export default {
           : h(
               'div',
               { className: 'ha-pad ha-start' },
-              h('button', { onClick: () => view('new') }, icon('Plus'), 'New chat'),
-              h('button', { onClick: () => view('bot') }, icon('MessageCircle'), 'Bot Chat'),
+              h(
+                Button,
+                { variant: 'ghost', onClick: () => view('new') },
+                icon(icons.Message ? 'Message' : 'MessageCircle'),
+                h('span', null, 'New chat'),
+              ),
+              h(
+                Button,
+                { variant: 'ghost', onClick: () => view('bot') },
+                icon('MessageCircle'),
+                h('span', null, 'Bot Chat'),
+              ),
             ),
         (notice || warning) &&
           h(

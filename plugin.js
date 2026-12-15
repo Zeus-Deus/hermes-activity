@@ -174,7 +174,7 @@ function isInternalRun(row) {
   return source === 'cron' || source === 'subagent' || row.is_internal_child === true
 }
 
-function combine(rows, bot, projects, active, roster) {
+function combine(rows, bot, projects, active, roster, canShowPending) {
   const runtime = new Map(),
     jobs = new Map()
   for (const s of array(active?.sessions)) {
@@ -195,6 +195,7 @@ function combine(rows, bot, projects, active, roster) {
   const known = new Set([...rows, ...output].flatMap((r) => [r.id, r.resolved_id, r._lineage_root_id]))
   for (const s of array(active?.sessions)) {
     if (!runtime.has(s.session_key) || known.has(s.session_key) || isInternalRun(s)) continue
+    if (!canShowPending(s.session_key)) continue
     known.add(s.session_key)
     output.push({ ...summary({ ...s, id: s.session_key }, projects), pending: true })
   }
@@ -223,6 +224,13 @@ async function collect(host, previous, cancelled) {
   for (const [k, p] of before) {
     if (sources.get(p.agent.connectionId)?.reachable === false && !agents.has(k)) agents.set(k, p.agent)
   }
+  // session.active_list may describe the whole gateway, not the requested
+  // profile. A missing stored row is not evidence that this agent owns it.
+  const profileCounts = new Map()
+  for (const { connectionId } of agents.values())
+    profileCounts.set(connectionId, (profileCounts.get(connectionId) || 0) + 1)
+  const focused = host.state?.focusedSessionOwner?.get()
+  const selected = host.state?.focusedStoredSessionId?.get()
   const rosterByDevice = new Map(),
     pages = []
   const pending = [...agents.values()]
@@ -257,7 +265,10 @@ async function collect(host, previous, cancelled) {
         ])
         const names = new Map(array(projects?.projects).map((p) => [p.id, clean(p.name)]))
         const bot = botFor(bots, a) || (await registry(host, a))
-        const rows = combine(page.sessions, bot, names, active, roster)
+        const rows = combine(page.sessions, bot, names, active, roster, (key) =>
+          profileCounts.get(a.connectionId) === 1 ||
+          (focused?.connectionId === a.connectionId && focused.profile === a.profile && selected === key),
+        )
         if (bot === undefined) {
           for (const r of old?.rows || []) {
             if (r.bot && !rows.some((x) => x.id === r.id)) rows.push({ ...r, offline: true })
@@ -582,7 +593,7 @@ function picker(kind, agents, query, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.1.3',
+  version: '0.1.4',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)

@@ -77,6 +77,14 @@ function summary(row, projects, bot = false) {
   }
 }
 
+// Match Chats before summary() strips source metadata. Keep excluded IDs in
+// the known set so live aliases cannot bring these rows back as pending chats.
+// A parent_session_id alone may just be a user-created branch.
+function isInternalRun(row) {
+  const source = clean(row.source).toLowerCase()
+  return source === 'cron' || source === 'subagent' || row.is_internal_child === true
+}
+
 function combine(rows, bot, projects, active, roster) {
   const runtime = new Map(),
     jobs = new Map()
@@ -88,7 +96,8 @@ function combine(rows, bot, projects, active, roster) {
   for (const j of array(roster?.sessions)) jobs.set(j.session_id, j)
   const output = []
   for (const r of rows) {
-    if (!r.id || r.hidden || r.archived || [bot?.id, bot?.resolved_id].includes(r.id)) continue
+    if (!r.id || r.hidden || r.archived || isInternalRun(r)) continue
+    if ([bot?.id, bot?.resolved_id].includes(r.id)) continue
     if (r.message_count || runtime.has(r.id) || jobs.has(r.id)) output.push(summary(r, projects))
   }
   if (bot?.id) output.push(summary(bot, projects, true))
@@ -96,7 +105,7 @@ function combine(rows, bot, projects, active, roster) {
   // Never navigate to an unconfirmed live key (it could be a runtime id).
   const known = new Set([...rows, ...output].flatMap((r) => [r.id, r.resolved_id, r._lineage_root_id]))
   for (const s of array(active?.sessions)) {
-    if (!runtime.has(s.session_key) || known.has(s.session_key)) continue
+    if (!runtime.has(s.session_key) || known.has(s.session_key) || isInternalRun(s)) continue
     known.add(s.session_key)
     output.push({ ...summary({ ...s, id: s.session_key }, projects), pending: true })
   }

@@ -13,7 +13,7 @@ In **Hermes Market → Plugins → Install from Git**, enter `https://github.com
 **One-line install** (alternative to Install from Git; POSIX shell and Python 3, standard Desktop home). Downloads just the reviewed `plugin.js`, verifies its SHA-256 before writing and refuses to replace an existing installation. No shell script is piped into an interpreter.
 
 ```sh
-python3 -c 'import hashlib,pathlib,sys,urllib.request; p=pathlib.Path.home()/".hermes/desktop-plugins/hermes-activity"; b=urllib.request.urlopen("https://raw.githubusercontent.com/Zeus-Deus/hermes-activity/main/plugin.js",timeout=30).read(); hashlib.sha256(b).hexdigest()=="cd5d3307154bfd80e7c6572f90f5d383f9f4c57a9c57deff47bb562622d920de" or sys.exit("Checksum mismatch: check the latest README"); p.mkdir(parents=True); (p/"plugin.js").write_bytes(b)'
+python3 -c 'import hashlib,pathlib,sys,urllib.request; p=pathlib.Path.home()/".hermes/desktop-plugins/hermes-activity"; b=urllib.request.urlopen("https://raw.githubusercontent.com/Zeus-Deus/hermes-activity/main/plugin.js",timeout=30).read(); hashlib.sha256(b).hexdigest()=="fa752d17090c422961b6359ca3a6171f4496ec354fe03e3fed0e6b1d0e85b731" or sys.exit("Checksum mismatch: check the latest README"); p.mkdir(parents=True); (p/"plugin.js").write_bytes(b)'
 ```
 
 Open the command palette with **Ctrl+K** (⌘K on macOS) and choose **Show Hermes Activity**. If it isn't listed yet, run **Reload desktop plugins** or restart Desktop. Check the toggle in Hermes Market if you previously disabled the plugin. For a custom Desktop home, use the app installer instead.
@@ -29,6 +29,7 @@ For Git installs use **Hermes Market → Plugins → Installed → Hermes Activi
 ## Working with Activity
 
 - **Switch views:** use **Ctrl+Alt+A** (⌘⌥A on macOS, rebindable in Desktop) or the palette. **Activity ⌄ → Chats** returns to the real Chats tree. Activity requests a single heading instead of a second tab bar, without changing your layout preferences. If your Desktop supports the sidebar view menu, choose **Chats ⌄ → Activity**. On standard builds with a plain Chats heading, use the shortcut or **Show Hermes Activity** in the palette.
+- **Conversations only:** Activity excludes scheduled runs and individual delegated sessions from the queue and search. Check Routines for scheduled runs. Subagent progress still appears on the parent chat. This filter does not stop jobs or delete history.
 - **First use:** the first successful scan brings in live work and up to five recent unread replies from the last 24 hours across the responding agents. Older conversations are not marked read, settled or archived. Search to add one manually, or send another message from Chats. The next sync picks up changed conversations in the scanned window.
 - **Needs you / Working:** waiting for your input, an active turn, delegated work and background jobs. The native status dot belongs to Hermes. Activity groups by routed live snapshots, not the age of an open chat. During a connection problem, check **Status unavailable** or the refresh notice rather than assuming a turn finished.
 - **Ready for review / Settled:** opening a reply is not settling it. Hover a review row and click the checkmark to settle the current turn. Expand **Settled** to restore it. A new turn brings it back. Settlement does not archive a chat, cancel work or change a pull request.

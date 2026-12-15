@@ -359,9 +359,20 @@ const style = `
 [data-hermes-activity] .ha-filter {display:flex;justify-content:space-between;font-size:.8rem;align-items:center;color:var(--brand);gap:.5rem}
 [data-hermes-activity] .ha-notice {display:flex;align-items:center;gap:.5rem;padding:.5rem .7rem;font-size:.8rem;color:var(--ui-text-secondary);background:var(--hover);border-radius:.5rem}
 [data-hermes-activity] .ha-notice button {margin-left:auto;color:var(--brand)}
-.ha-tip {padding:.25rem;display:grid;gap:.33rem;min-width:12rem;max-width:17rem;text-align:left;overflow-wrap:anywhere;white-space:normal}
-.ha-tip strong {font-size:.875rem;margin-bottom:.18rem}
-.ha-tip .ha-line svg {flex:none}
+/* SDK tooltip content is portaled outside the pane. Replace the inverted hint
+   surface and its ink together, using the same tokens as Desktop's floating UI. */
+.hermes-activity-card[data-slot=tooltip-content] {
+ width:17.5rem;max-width:min(calc(100vw - 1.5rem),var(--radix-tooltip-content-available-width,17.5rem));
+ padding:.84rem .96rem;background:var(--ui-bg-elevated);color:var(--ui-text-primary);
+ border:1px solid var(--ui-stroke-secondary);border-radius:var(--portal-radius-floating,.65rem);
+ box-shadow:var(--portal-shadow-floating);font-family:var(--portal-font-body,inherit);font-weight:400;
+}
+.hermes-activity-card [data-slot=tooltip-arrow] {visibility:hidden}
+.hermes-activity-card .ha-tip {display:grid;gap:.38rem;text-align:left;overflow-wrap:anywhere;white-space:normal}
+.hermes-activity-card .ha-tip strong {font-size:.875rem;line-height:1.4;margin-bottom:.18rem;font-weight:600}
+.hermes-activity-card .ha-line {gap:.56rem;color:var(--ui-text-secondary);align-items:flex-start;font-size:.81rem;line-height:1.4}
+.hermes-activity-card .ha-line svg {flex:none;margin-top:.11rem}
+.hermes-activity-card .ha-tip-state {border-top:1px solid var(--ui-stroke-secondary);margin-top:.3rem;padding-top:.57rem;color:var(--ui-text-secondary);font-size:.77rem}
 :root[data-portal-sidebar=slim] [data-hermes-activity] .ha-open {padding-block:.24rem}
 @media (hover:none) { [data-hermes-activity] .ha-action {opacity:1;pointer-events:auto} [data-hermes-activity] .ha-row:has(.ha-action) .ha-open {padding-right:2.25rem} [data-hermes-activity] .ha-row:has(.ha-action) .ha-label {padding-right:0} [data-hermes-activity] .ha-row:has(.ha-action) .ha-time {visibility:visible!important} }
 @container activity (max-width:290px) { [data-hermes-activity] .ha-head {padding:1rem .65rem} [data-hermes-activity] .ha-list {padding-inline:.4rem} [data-hermes-activity] .ha-pad {margin-inline:.4rem} [data-hermes-activity] .ha-title {font-size:1.5rem} [data-hermes-activity] .ha-start button {font-size:.8rem} }
@@ -474,7 +485,14 @@ function Row({ r, active, onOpen, onAction, branch, project, simple, copy }) {
       h(TooltipTrigger, { asChild: true }, open),
       h(
         TooltipContent,
-        { placement: 'row', side: 'right', align: 'start', sideOffset: 24, boundary: 'viewport' },
+        {
+          className: 'hermes-activity-card',
+          placement: 'row',
+          side: 'right',
+          align: 'start',
+          sideOffset: 24,
+          boundary: 'viewport',
+        },
         h(
           'div',
           { className: 'ha-tip' },
@@ -484,7 +502,9 @@ function Row({ r, active, onOpen, onAction, branch, project, simple, copy }) {
           info('AtSign', name),
           info('GitBranch', r.branch),
           info('Cpu', r.model),
-          info('Clock', age(r.at)),
+          h('span', { className: 'ha-tip-state' },
+            [status || groups[r.group], r.at ? age(r.at) : ''].filter(Boolean).join(' · '),
+          ),
         ),
       ),
     ),
@@ -959,6 +979,8 @@ export default {
         // Activity has its own view switcher. Decline a second header only while
         // this pane is active, without writing the user's zone or app settings.
         headerVeto: true,
+        // Ignored by hosts without a native Chats view selector.
+        chatSidebarView: true,
         collapsible: true,
         width: '340px',
         dock: { pane: 'sessions', pos: 'center', enforce: true },

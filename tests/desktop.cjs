@@ -39,8 +39,40 @@ async function test() {
   console.log('Search opened')
   await search.fill('Inspect the build cache')
   await pane.getByText('Inspect the build cache', { exact: true }).first().waitFor()
-  await pane.getByText('Inspect the build cache', { exact: true }).first().hover()
-  await page.getByRole('tooltip').filter({ hasText: 'Studio' }).first().waitFor()
+  const row = pane.getByText('Inspect the build cache', { exact: true }).first()
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme })
+    await page.mouse.move(0, 0)
+    const before = await row.boundingBox()
+    await row.hover()
+    const tip = page.locator('[data-slot="tooltip-content"]:visible').filter({ hasText: 'Studio' }).first()
+    await tip.waitFor()
+    assert.deepEqual(await row.boundingBox(), before)
+    const contrast = await tip.evaluate((el) => {
+      // The portal is outside the pane. Measure composed colors, including alpha,
+      // instead of accepting invisible text from the accessibility tree.
+      const ctx = document.createElement('canvas').getContext('2d')
+      function paint(color) {
+        ctx.fillStyle = color
+        ctx.fillRect(0, 0, 1, 1)
+        const [r, g, b] = Array.from(ctx.getImageData(0, 0, 1, 1).data, (v) => {
+          const x = v / 255
+          return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+        })
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }
+      const fields = el.querySelectorAll('[data-slot="tooltip-label"] :is(strong, .ha-line)')
+      return Array.from(fields, (line) => {
+        const bg = paint(getComputedStyle(el).backgroundColor)
+        const fg = paint(getComputedStyle(line).color)
+        return (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)
+      })
+    })
+    assert.ok(contrast.length >= 3 && contrast.every((n) => n >= 4.5), `${colorScheme}: ${contrast}`)
+    await page.keyboard.press('Escape')
+    await tip.waitFor({ state: 'hidden' })
+  }
+  await page.emulateMedia({ colorScheme: null })
   await pane.getByText('Inspect the build cache', { exact: true }).first().click()
   await page.getByText('Where is the cache growing?', { exact: true }).first().waitFor()
   await button('Search chats').click()

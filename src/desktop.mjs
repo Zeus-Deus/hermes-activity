@@ -260,7 +260,7 @@ function picker(kind, agents, query, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.1.0',
+  version: '0.1.1',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -683,6 +683,9 @@ export default {
       data: {
         placement: 'left',
         hideOnly: true,
+        // Activity has its own view switcher. Decline a second header only while
+        // this pane is active, without writing the user's zone or app settings.
+        headerVeto: true,
         collapsible: true,
         width: '340px',
         dock: { pane: 'sessions', pos: 'center', enforce: true },

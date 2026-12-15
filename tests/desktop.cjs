@@ -22,6 +22,12 @@ async function test() {
     await pane.waitFor()
   }
   if (!(await pane.count())) await show()
+  // Check outside the plugin root: Desktop creates the strip as a sibling of the pane.
+  const noDuplicateHeader = async () => {
+    const tabs = page.getByRole('tab', { name: /^(Chats|Activity)$/ })
+    assert.deepEqual(await tabs.allTextContents(), [])
+  }
+  await noDuplicateHeader()
   const button = (name) => pane.getByRole('button', { name, exact: true })
   await button('Search chats').waitFor()
   await button('Filters').click()
@@ -54,8 +60,10 @@ async function test() {
   await button('Switch sidebar view').click()
   await page.getByRole('menuitem', { name: 'Chats', exact: true }).click()
   await page.locator('.portal-sidebar-wordmark:visible').waitFor()
+  await noDuplicateHeader()
   await show()
   await button('Filters').waitFor()
+  await noDuplicateHeader()
   console.log(
     'PASS: filter, search, hover, routed open, review controls, picker, native Chats, palette return',
   )

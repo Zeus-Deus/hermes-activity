@@ -1,5 +1,6 @@
 import * as SDK from '@hermes/plugin-sdk'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { createSync, reviewKeys, applyReview, syncOrder } from './sync.mjs'
 import { alignWork, moveWork, workDrag } from './order.mjs'
 import { merge, act, routeFor, sourceKey } from './queue.mjs'
 import { collect, openBot, agentName, device, matches, orderedAgents, pickerChoices, enterChoice, ownsDraft } from './sources.mjs'
@@ -299,7 +300,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.1.6',
+  version: '0.2.0',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -341,6 +342,64 @@ export default {
         lastSaved = next
       }
     }
+    const listeners = new Set()
+    const identities = new Map()
+    let rows = [], scan = 0
+    let applied = storage.get('applied-order-v1', null)
+    function rememberOrder(op) {
+      applied = op
+      storage.set('applied-order-v1',op)
+    }
+    const notify = () => listeners.forEach(f => f())
+    const sync = createSync(storage, (...args) => host.requestProfile(...args), () => {
+      if (disposed) return
+      reconcile()
+      notify()
+    })
+    function reconcile() {
+      if (!sync.info().route) return
+      let changed = false
+      for (const row of rows) {
+        const ids = identities.get(row.key)
+        if (!ids || ids.rev !== row.rev || ids.install !== row.agent.installId) continue
+        if (applyReview(ledger.entries, row, sync.read(ids.review))) changed = true
+      }
+      if (changed) save()
+    }
+    async function identify() {
+      const token = ++scan
+      if (!sync.info().route) return
+      const next = new Map()
+      for (let i = 0; i < rows.length; i += 64) {
+        await Promise.all(rows.slice(i,i+64).map(async row => {
+          const old = identities.get(row.key)
+          const install = row.agent.installId
+          if (old && old.rev === row.rev && old.install === install) next.set(row.key,old)
+          else {
+            const ids = await reviewKeys(row)
+            if (ids) next.set(row.key,{...ids,rev:row.rev,install})
+          }
+        }))
+        if (disposed || scan !== token || !sync.info().route) return
+      }
+      identities.clear()
+      next.forEach((v,k) => identities.set(k,v))
+      // Import explicit settlements only when the server has no decision for
+      // this exact turn. Never seed auto-ready over another laptop's settle.
+      if (!sync.info().connecting && !sync.info().error) seedReviews()
+      reconcile()
+      notify()
+    }
+    function seedReviews() {
+      const decisions = new Map()
+      for (const row of rows) {
+        const ids = identities.get(row.key)
+        const entry = ledger.entries[row.key]
+        if (ids?.rev === row.rev && entry?.rev === row.rev && entry.group === 'past' && !row.offline && !row.unknown)
+          decisions.set(ids.review, 'past')
+      }
+      sync.seed(decisions)
+    }
     const query = {
       queryKey: key,
       retry: false,
@@ -350,15 +409,22 @@ export default {
         const result = await collect(host, pages, cancelled)
         if (cancelled()) return null
         pages = result.pages
-        merge(ledger, pages, seconds())
+        rows = merge(ledger, pages, seconds()).items
         save()
+        identify().catch(() => notify())
         return result
       },
     }
     // Establish the baseline even when the pane is not frontmost. React Query shares the read.
+    const wakeSync = () => sync.tick()
+    window.addEventListener('online', wakeSync)
+    window.addEventListener('focus', wakeSync)
     SDK.queryClient.prefetchQuery(query)
     ctx.onDispose(() => {
       disposed = true
+      sync.stop()
+      window.removeEventListener('online', wakeSync)
+      window.removeEventListener('focus', wakeSync)
       generation++
       SDK.queryClient.removeQueries({ queryKey: key, exact: true })
     })
@@ -396,6 +462,13 @@ export default {
         if (mode) input.current?.focus()
       }, [mode])
       const refresh = () => redraw((v) => v + 1)
+      useEffect(() => {
+        listeners.add(refresh)
+        return () => listeners.delete(refresh)
+      }, [])
+      const [syncPanel, showSync] = useState(false)
+      const [confirmOff, askOff] = useState(false)
+      const activitySync = sync.info()
       const change = (k) => {
         prefs[k] = k === 'projects' ? prefs[k] === false : !prefs[k]
         storage.set('display', prefs)
@@ -404,6 +477,7 @@ export default {
       const current = result.data?.pages || pages
       const agents = useMemo(() => orderedAgents(current), [current])
       const view = (k) => {
+        showSync(false)
         setRoster((k === 'new' || k === 'bot') && agents.length ? agents : null)
         switchMode(k)
         setText('')
@@ -435,6 +509,14 @@ export default {
         const next = moveWork(workOrder, key, target, after)
         if (next === workOrder) return
         storeOrder(next)
+        if (sync.info().route) {
+          const ranks = [...new Set(next.map(k => identities.get(k)?.worker).filter(Boolean))]
+          if (ranks.length > 1 && ranks.length <= 128) {
+            sync.write('order', ranks)
+            rememberOrder(sync.orderOp())
+          }
+          else tell('Order saved here only. Sync needs 2–128 identified workers.')
+        }
         refresh()
       }), [])
       useEffect(() => drag.cancel, [drag])
@@ -445,9 +527,14 @@ export default {
           if (!r.offline && focusedBusy && isCurrent(r) && r.group !== 'need') r.group = 'work'
           return r
         })
-      const orderedKeys = alignWork(workOrder, classified)
+      const aligned = alignWork(workOrder, classified)
+      const incoming = sync.orderOp()
+      const useIncoming = incoming && incoming !== applied && aligned.length && classified.every(r =>
+        r.group !== 'work' || r.pending || !r.agent.installId || identities.get(r.key)?.rev === r.rev)
+      const orderedKeys = useIncoming ? syncOrder(aligned, identities, sync.read('order')) : aligned
       useEffect(() => {
         if (current.length) storeOrder(orderedKeys)
+        if (useIncoming) rememberOrder(incoming)
       }, [current, revision, owner, focusedBusy, selected])
       const visible = classified.filter((r) => {
           return (
@@ -466,12 +553,23 @@ export default {
         save()
         refresh()
       }
-      function decide(r) {
+      async function decide(r) {
         if (!act(ledger, r, r.group === 'ready' ? 'settle' : 'restore')) {
           tell('Activity changed. Review the latest turn.')
           return
         }
         save()
+        if (sync.info().route) {
+          const ownerRoute = sync.info().route
+          const entry = ledger.entries[r.key]
+          const decision = entry.group
+          const cached = identities.get(r.key)
+          const ids = cached?.rev === r.rev && cached.install === r.agent.installId ? cached :
+            await reviewKeys(r).catch(() => null)
+          if (disposed || ownerRoute !== sync.info().route) return
+          if (ids) sync.write(ids.review, decision)
+          else tell('Saved here only. This chat has no verified sync identity yet.')
+        }
         refresh()
         if (r.group !== 'ready') {
           narrow('')
@@ -623,7 +721,8 @@ export default {
           item('Show branch', () => change('branch'), prefs.branch),
           item('Simple labels', () => change('simple'), prefs.simple),
           h(DropdownMenuSeparator),
-          item('Refresh', () => result.refetch()),
+          item('Activity Sync', () => { view(''); askOff(false); showSync(true) }),
+          item('Refresh', () => { result.refetch(); sync.tick() }),
         ),
       )
       const title = h(
@@ -669,6 +768,45 @@ export default {
           : current.some((p) => p.partial)
             ? 'Some live details are unavailable.'
             : ''
+      const syncWarning = {
+        offline: 'Sync offline · retrying automatically',
+        storage: 'Storage full · keep this window open until synced',
+        server_changed: 'Sync paused · host identity changed',
+        rollback: 'Sync paused · host data was restored',
+        full: 'Sync paused · host storage full',
+        invalid: 'Sync paused · check companion version',
+        op_reused: 'Sync paused · conflicting operation',
+      }[activitySync.error] || (activitySync.conflict ? 'Sync kept the first saved change' : '')
+      const syncHost = activitySync.route && current.find(p => sourceKey(p.agent) === sourceKey(activitySync.route))?.agent
+      const configure = async a => {
+        tell('')
+        try {
+          await sync.connect(a)
+          if (disposed) return
+          await identify()
+        } catch {
+          tell('Could not connect. Enable the Activity companion on that profile and restart its gateway.')
+        }
+      }
+      const setup = syncPanel && h('div', { className: 'ha-list' },
+        h('div', { className:'ha-pad ha-filter' }, 'Activity Sync', tool('Close sync', () => showSync(false), icon('X'))),
+        activitySync.route ? h('div', { className:'ha-note' },
+          h('strong', null, syncHost ? `${device(syncHost)} · ${agentName(syncHost)}` : 'Saved sync host'),
+          h('p',null, syncWarning || (activitySync.pending ? 'Syncing…' : 'Connected')),
+          h('p',null, `${activitySync.pending} pending · Reviews and Working order`),
+          h('button',{className:'ha-link', onClick:()=>sync.tick()},'Sync now'),
+          activitySync.conflict && h('button',{className:'ha-link',onClick:()=>sync.dismiss()},'Dismiss conflict'),
+          confirmOff && h('p',null,'Keep your local queue and host data. Pending sync changes on this device will be discarded.'),
+          h('button',{className:'ha-link',onClick:()=>{
+            if (!confirmOff) return askOff(true)
+            sync.disconnect(); identities.clear(); rememberOrder(null); askOff(false)
+          }},confirmOff ? 'Confirm disconnect' : 'Disconnect'),
+        ) : h('div',null,
+          h('div',{className:'ha-note'},'Choose the same trusted profile on each device. Enable the Hermes Activity backend plugin there first. Everyone with session control on it can see and change shared review state and order. No chat text is sent.'),
+          activitySync.connecting && h('div',{className:'ha-note'},'Connecting…'),
+          ...agents.map(a=>h('button',{className:'ha-open',key:sourceKey(a),disabled:activitySync.connecting,onClick:()=>configure(a)},
+            avatar(a), h('span',{className:'ha-text'},h('span',{className:'ha-label'},agentName(a)),h('span',{className:'ha-line'},device(a))))),
+        ))
       const pastAtFoot = closed.past && !text && !status
       return h(
         'div',
@@ -708,7 +846,7 @@ export default {
             ),
           ),
         ),
-        mode
+        !syncPanel && (mode
           ? h(
               'div',
               { className: 'ha-pad ha-find' },
@@ -748,11 +886,12 @@ export default {
                 icon('MessageCircle'),
                 h('span', null, 'Bot Chat'),
               ),
-            ),
+            )),
+        !syncPanel && syncWarning && h('button',{className:'ha-pad ha-filter',onClick:()=>showSync(true)},syncWarning),
         draft && !mode && ownsDraft(draft, owner, selected, runtime) &&
           h('div', { className: 'ha-pad ha-filter', role: 'status' },
             `New chat · ${agentName(draft)} · ${device(draft)}`),
-        (notice || (!choosing && warning)) &&
+        (notice || (!syncPanel && !choosing && warning)) &&
           h(
             'div',
             { className: 'ha-pad ha-notice', role: 'status' },
@@ -763,7 +902,7 @@ export default {
               notice ? 'Dismiss' : 'Retry',
             ),
           ),
-        !choosing &&
+        !syncPanel && !choosing &&
           (status || machine || prefs.hideBots) &&
           h(
             'button',
@@ -780,7 +919,7 @@ export default {
               .join(' · '),
             icon('X', 13),
           ),
-        choosing
+        syncPanel ? setup : choosing
           ? picker(mode, options, choose)
           : h(
               'div',
@@ -806,7 +945,7 @@ export default {
                   'Search covers up to 500 chats per agent. Find earlier history in Chats.',
                 ),
             ),
-        !choosing && pastAtFoot && section('past'),
+        !syncPanel && !choosing && pastAtFoot && section('past'),
       )
     }
     ctx.register({

@@ -182,7 +182,7 @@ export async function collect(host, previous, cancelled) {
       const a = pending.shift(),
         old = before.get(sourceKey(a)),
         route = routeFor(a)
-      const offline = () => pages.push({ agent: a, offline: true, rows: old?.rows || [] })
+      const offline = () => pages.push({ agent: old ? { ...a, installId: old.agent.installId } : a, offline: true, rows: old?.rows || [] })
       if (a.reachable === false || sources.get(a.connectionId)?.reachable === false) {
         offline()
         continue
@@ -218,7 +218,7 @@ export async function collect(host, previous, cancelled) {
           }
         }
         pages.push({
-          agent: a,
+          agent: { ...a, installId: clean(bots?.install_id) },
           rows,
           partial: !active?.sessions || !roster || (bot === undefined && !bots?.profiles),
           limited: page.total > page.sessions.length,

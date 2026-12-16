@@ -68,3 +68,9 @@ test('bot path only reopens the registry tip; no fallback to a new conversation'
   await assert.rejects(api.openBot({ ...h, requestProfile: async () => ({ profiles: [] }) }, agent))
   assert.equal(opens.length, 2)
 })
+test('disconnected pages keep the verified installation identity for shared work order', async () => {
+  const source = {profile:'default',connectionId:'test',connectionKind:'remote'}
+  const previous = [{agent:{...source,installId:'a'.repeat(32)},rows:[{id:'one'}]}]
+  const result = await api.collect({agents:async()=>({agents:[{...source,reachable:false}]})},previous,()=>false)
+  assert.equal(result.pages[0].agent.installId,previous[0].agent.installId)
+})

@@ -1,6 +1,6 @@
 # Hermes Activity
 
-Activity is a standalone Desktop plugin. Keep the ordinary Chats pane, session lifecycle and message history owned by Hermes. Never write to the user's database, DOM, theme or gateway configuration. Persist only plugin preferences and review receipts through `ctx.storage`.
+Activity is a standalone Desktop plugin. Keep the ordinary Chats pane, session lifecycle and message history owned by Hermes. Never write to the user's database, DOM, theme or gateway configuration. Persist local plugin preferences, review receipts, order and the retry queue through `ctx.storage`. The optional sync companion owns a separate profile-scoped SQLite file for opaque review and order metadata only. Never transfer chat text or connection secrets.
 
 - `src/queue.mjs` handles the first snapshot, status and turn receipts. Add a regression test for each transition in `tests/`. Opening or marking read is not settling. A stale action must not hide a new turn.
 - `src/sources.mjs` binds every read and open to an agent route. Never infer ownership from a name, fall back to the currently selected connection, or create a bot conversation. Missing data is not proof of completion.

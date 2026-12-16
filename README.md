@@ -4,16 +4,16 @@ One review queue for chats across the agents and machines connected to **Hermes 
 
 <img src="docs/activity.png" alt="Hermes Activity showing seven replies from two machines, with project names and a collapsed Settled section" width="340">
 
-Real Desktop pane with synthetic conversations, machines and projects. This is a community plugin built on the [official Hermes Desktop Plugin SDK](https://hermesagent.com/docs/developer-guide/desktop-plugin-sdk), not a Nous Research product or a fork. No backend plugin, additional API key, account or model required.
+Real Desktop pane with synthetic conversations, machines and projects. This is a community plugin built on the [official Hermes Desktop Plugin SDK](https://hermesagent.com/docs/developer-guide/desktop-plugin-sdk), not a Nous Research product or a fork. Activity works locally by default. Optional cross-device sync needs one trusted Hermes profile, not a Desktop fork, separate service or model.
 
 ## Install once on the desktop
 
-In **Hermes Market → Plugins → Install from Git**, enter `https://github.com/Zeus-Deus/hermes-activity` and select **Desktop**. Review the source and install. The plugin runs inside Desktop; don't install it separately on your agents or gateways. Use a recent upstream version with the multi-connection Desktop SDK. The browser dashboard and terminal client are not supported.
+In **Hermes Market → Plugins → Install from Git**, enter `https://github.com/Zeus-Deus/hermes-activity` and select **Desktop**. Review the source and install. Choose only Desktop unless this profile will also host Activity Sync. Use a recent upstream version with the multi-connection Desktop SDK. The browser dashboard and terminal client are not supported.
 
 **One-line install** (alternative to Install from Git; POSIX shell and Python 3, standard Desktop home). Downloads just the reviewed `plugin.js`, verifies its SHA-256 before writing and refuses to replace an existing installation. No shell script is piped into an interpreter.
 
 ```sh
-python3 -c 'import hashlib,pathlib,sys,urllib.request; p=pathlib.Path.home()/".hermes/desktop-plugins/hermes-activity"; b=urllib.request.urlopen("https://raw.githubusercontent.com/Zeus-Deus/hermes-activity/main/plugin.js",timeout=30).read(); hashlib.sha256(b).hexdigest()=="79445e2a49e8a2f403cc96e8e987c44150ce5424832eab7e134ca87fe62521d6" or sys.exit("Checksum mismatch: check the latest README"); p.mkdir(parents=True); (p/"plugin.js").write_bytes(b)'
+python3 -c 'import hashlib,pathlib,sys,urllib.request; p=pathlib.Path.home()/".hermes/desktop-plugins/hermes-activity"; b=urllib.request.urlopen("https://raw.githubusercontent.com/Zeus-Deus/hermes-activity/main/plugin.js",timeout=30).read(); hashlib.sha256(b).hexdigest()=="f2c59c8b8b51fd66769c3d3a546351c59203c09824c8875b261a4a60e6558c0a" or sys.exit("Checksum mismatch: check the latest README"); p.mkdir(parents=True); (p/"plugin.js").write_bytes(b)'
 ```
 
 Open the command palette with **Ctrl+K** (⌘K on macOS) and choose **Show Hermes Activity**. If it isn't listed yet, run **Reload desktop plugins** or restart Desktop. Check the toggle in Hermes Market if you previously disabled the plugin. For a custom Desktop home, use the app installer instead.
@@ -39,6 +39,22 @@ For Git installs use **Hermes Market → Plugins → Installed → Hermes Activi
 - **New chat:** select the agent and machine, or narrow the search to one available match before pressing Enter. The picker holds each row in place during refreshes and disables unavailable routes. Check the draft destination under the buttons before sending; if Activity cannot confirm it, reselect the agent. Desktop owns the composer and message delivery. **Bot Chat** or **Shift+Enter** reopens the existing permanent conversation on that agent's machine. If there isn't one, open it in Hermes first. Activity never creates a replacement Bot Chat. Responses and follow-ups appear in the normal Hermes transcript.
 - **Appearance:** Activity uses the host's UI components, theme colors, typography, avatars, localized status text and session density. Projects are shown when available, with a repository name as fallback. Hover or keyboard-focus a row for details. Branches are opt-in inline. Use **Filters → Simple labels** for the shorter Hermes vocabulary: the SDK doesn't expose the global Simple/Advanced setting. No live PR/CI badges or automatic settlement on merge in this version.
 
+## Optional: Activity Sync
+
+1. On **one** always-on, private Hermes profile with plugin RPC support, install and enable the companion. In that profile's shell:
+
+   ```sh
+   hermes plugins install Zeus-Deus/hermes-activity --no-enable && hermes plugins enable hermes-activity
+   ```
+
+   Review the code and restart that gateway when safe. No additional port or service is required. Don't use a shared or public profile: **everyone with session-control access on the selected profile can see and change the queue metadata.**
+2. Install or update the Desktop plugin on each computer. In **Activity → Filters → Activity Sync**, choose that same machine and profile on each. Connect the computer whose review list you want to bring over first. Check for **Connected** before adding the next computer.
+3. Settle, restore, add a chat to Activity or drag a Working row. Another client normally catches up on the next poll (about 15 seconds). **Sync now** checks immediately. Connecting imports matching current decisions and contributes local Settled turns that are missing from the host. Automatically generated Ready lists are not uploaded. Use Add to Activity for a specific older chat. A manual move publishes the order. The clients must already have access to the same conversations. Sync does not add connections, copy workspaces, open tabs or transfer chats. Filters, search, native unread flags and appearance remain local to the view or managed by Hermes.
+
+**During an outage:** work on reachable machines continues. The plugin queues changes locally and retries with backoff up to about two minutes. After reconnect, independent changes merge. If two devices change the same version of a review or list order, the first write accepted by the host wins. The losing device shows a notice; make a fresh change to override it. A new turn has a different receipt. A reset or rolled-back host can pause sync instead of replaying old edits into a different database. Check the original host first. Disconnecting explicitly clears this device's pending writes and sync cache, not your local decisions or the host's data.
+
+**Data:** the companion stores hashes of installation/profile/session and turn identifiers, review states, order and version metadata in `plugin-data/hermes-activity/sync.sqlite3` under its profile. No titles, prompts, replies, folders or credentials are in the sync payload. Back up this file with the profile. Gateways without a stable installation ID remain local-only. The shared order supports up to 128 identified workers, with up to 50,000 latest records per host. A full host or local storage failure is reported rather than silently deleting receipts. Local storage must be writable for offline edits to survive restart. To stop sharing, disconnect on each client, then run `hermes plugins disable hermes-activity` on the host. This leaves the companion database intact.
+
 ## Scope and privacy
 
 The pane uses Hermes's own connection routes and can wake connected backends to check live status. It reads a window of up to 500 persisted chats per agent, plus existing canonical Bot Chat and live data when available. It refreshes on opening, activity changes and periodically while mounted (nominally every 10 seconds). Filters → Refresh requests another scan. Very old chats outside the window, older gateway versions or disconnected agents may not report all changes. For full history use Chats. A row can show the first line of the saved preview if the chat has no title.
@@ -47,10 +63,10 @@ There is no telemetry, service or direct GitHub access in the plugin. Its local 
 
 ## Development
 
-Node 22 or newer. No npm dependencies or compilation step for users. Edit `src/`, run `node build.mjs`, then run:
+Node 22 or newer and Python 3 for the sync tests. No npm dependencies or compilation step for users. Edit `src/`, run `node build.mjs`, then run:
 
 ```sh
-node --test tests/*.test.mjs && node build.mjs --check && node --input-type=module --check < plugin.js
+python3 -B -m unittest discover -s tests && node --test tests/*.test.mjs && node build.mjs --check && node --input-type=module --check < plugin.js
 ```
 
 The optional `node tests/desktop.cjs` smoke test requires Playwright (`PLAYWRIGHT_MODULE` may point to an existing installation), an English, **disposable** upstream Portal Desktop with Activity installed and a loopback-only dev CDP endpoint. Set `ACTIVITY_TEST_PROFILE=disposable`, `DESKTOP_CDP` and `DESKTOP_TEST_ORIGIN` to the isolated test instance. Seed a second test connection called Studio with a chat **Inspect the build cache** containing the message **Where is the cache growing?**, and a local **Map the plugin API** chat. The smoke test changes only test-instance state. Never run this against a personal profile.

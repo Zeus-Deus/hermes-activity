@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 const file = (name) => new URL(name, import.meta.url)
-const parts = ['queue', 'sources', 'desktop'].map((name) =>
+const parts = ['queue', 'sources', 'order', 'desktop'].map((name) =>
   readFileSync(file(`src/${name}.mjs`), 'utf8')
     .replace(/^import .* from '\.\/.+'\n/gm, '')
     .replace(/^export (?!default)/gm, ''),

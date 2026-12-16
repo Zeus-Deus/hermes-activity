@@ -1,5 +1,6 @@
 import * as SDK from '@hermes/plugin-sdk'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
+import { alignWork, moveWork, workDrag } from './order.mjs'
 import { merge, act, routeFor, sourceKey } from './queue.mjs'
 import { collect, openBot, agentName, device, matches, orderedAgents, pickerChoices, enterChoice, ownsDraft } from './sources.mjs'
 
@@ -79,6 +80,11 @@ const style = `
 [data-hermes-activity] .ha-group svg {margin-left:auto}
 [data-hermes-activity] .ha-past {border-top:1px solid var(--line);padding:.25rem var(--portal-sidebar-gutter,1rem) .6rem}
 [data-hermes-activity] .ha-row {position:relative;display:flex;align-items:center;border-radius:var(--portal-sidebar-machine-radius,.65rem);margin-block:.12rem}
+[data-hermes-activity] [data-work] .ha-open {cursor:grab;user-select:none}
+[data-hermes-activity] [data-moving] .ha-open {cursor:grabbing;opacity:.58}
+[data-hermes-activity] [data-insert]::after {content:"";position:absolute;inset-inline:0;height:2px;pointer-events:none;background:var(--brand);border-radius:1px;z-index:2}
+[data-hermes-activity] [data-insert=before]::after {top:-2px}
+[data-hermes-activity] [data-insert=after]::after {bottom:-2px}
 [data-hermes-activity] .ha-row[aria-current=true] {background:var(--portal-sidebar-row-selected,var(--hover));box-shadow:inset 0 0 0 1px var(--portal-sidebar-row-selected-rule,var(--brand))}
 [data-hermes-activity] .ha-open {min-width:0;width:100%;display:flex;gap:.65rem;align-items:center;text-align:left;padding:var(--gap) .72rem;border-radius:inherit}
 [data-hermes-activity] .ha-orb {position:relative;flex-shrink:0;display:grid;place-items:center}
@@ -163,7 +169,7 @@ function avatar(a, r) {
       h(SessionStatusDot, { className: 'ha-dot', storedSessionId: r.resolved_id || r.id }),
   )
 }
-function Row({ r, active, onOpen, onAction, branch, project, simple, copy }) {
+function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy }) {
   const name = agentName(r.agent),
     machine = device(r.agent),
     title = r.bot ? name : r.title
@@ -181,7 +187,7 @@ function Row({ r, active, onOpen, onAction, branch, project, simple, copy }) {
   if (r.group === 'stale') status = r.offline ? 'Offline' : 'Unknown'
   const open = h(
     'button',
-    { className: 'ha-open', onClick: onOpen, disabled: r.offline || r.pending },
+    { className: 'ha-open', onClick: onOpen, disabled: r.offline || r.pending, ...drag },
     avatar(r.agent, r),
     h(
       'span',
@@ -219,7 +225,7 @@ function Row({ r, active, onOpen, onAction, branch, project, simple, copy }) {
   )
   return h(
     'div',
-    { className: 'ha-row', 'aria-current': active, 'data-group': r.group },
+    { className: 'ha-row', 'aria-current': active, 'data-group': r.group, 'data-work': drag ? r.key : undefined },
     h(
       Tooltip,
       { delayDuration: 350 },
@@ -293,7 +299,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.1.5',
+  version: '0.1.6',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -315,6 +321,13 @@ export default {
     })
     const storage = ctx.storage
     const ledger = storage.get('reviews-v1', {}) || {}
+    const savedOrder = storage.get('work-order-v1', [])
+    let workOrder = Array.isArray(savedOrder) ? savedOrder : []
+    function storeOrder(next) {
+      if (next.length === workOrder.length && next.every((k, i) => k === workOrder[i])) return
+      workOrder = next
+      storage.set('work-order-v1', next)
+    }
     const prefs = storage.get('display', {}) || {}
     const key = [id, 'fleet']
     let pages = [],
@@ -418,11 +431,25 @@ export default {
         owner?.connectionId === r.agent.connectionId &&
         owner?.profile === r.agent.profile &&
         selected === (r.resolved_id || r.id)
-      const visible = snapshot
+      const drag = useMemo(() => workDrag((key, target, after) => {
+        const next = moveWork(workOrder, key, target, after)
+        if (next === workOrder) return
+        storeOrder(next)
+        refresh()
+      }), [])
+      useEffect(() => drag.cancel, [drag])
+      const classified = snapshot
         .map((r) => ({ ...r }))
-        .filter((r) => {
+        .map((r) => {
           r.ambiguous = duplicates.has(r.resolved_id || r.id)
           if (!r.offline && focusedBusy && isCurrent(r) && r.group !== 'need') r.group = 'work'
+          return r
+        })
+      const orderedKeys = alignWork(workOrder, classified)
+      useEffect(() => {
+        if (current.length) storeOrder(orderedKeys)
+      }, [current, revision, owner, focusedBusy, selected])
+      const visible = classified.filter((r) => {
           return (
             (!machine || machine === r.agent.connectionId) &&
             (!status || r.group === status) &&
@@ -503,6 +530,10 @@ export default {
       }
       const section = (g) => {
         const rows = visible.filter((r) => r.group === g)
+        if (g === 'work') {
+          const ranks = new Map(orderedKeys.map((k, i) => [k, i]))
+          rows.sort((a, b) => ranks.get(a.key) - ranks.get(b.key))
+        }
         if (!rows.length && (g !== 'past' || text || status)) return null
         const collapsed = closed[g] && !text && g !== status
         const header = h(
@@ -530,6 +561,7 @@ export default {
                   key: r.key,
                   r,
                   active: isCurrent(r),
+                  drag: g === 'work' ? drag.events : undefined,
                   copy,
                   project: prefs.projects !== false,
                   branch: prefs.branch,

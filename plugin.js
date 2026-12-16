@@ -93,6 +93,38 @@ const agentName = (a) =>
   a.profileMetadata?.display_name || (a.profile === 'default' ? 'Hermes' : a.profile)
 const device = (a) =>
   a.connectionLabel || (a.connectionKind === 'local' ? 'This device' : a.connectionKind)
+const matches = (query, ...fields) =>
+  query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => fields.join(' ').toLowerCase().includes(word))
+
+function orderedAgents(pages) {
+  return pages.filter((p) => !p.offline).map((p) => p.agent).sort((a, b) =>
+    Number(b.connectionKind === 'local') - Number(a.connectionKind === 'local') ||
+    device(a).localeCompare(device(b)) || agentName(a).localeCompare(agentName(b)) ||
+    sourceKey(a).localeCompare(sourceKey(b)),
+  )
+}
+
+// A refresh completes in network order. Keep the rows where the user first
+// saw them and let a lost route disable its own slot rather than moving others.
+function pickerChoices(snapshot, pages, query) {
+  const available = new Set(pages.filter((p) => !p.offline).map((p) => sourceKey(p.agent)))
+  return snapshot
+    .filter((a) => matches(query, agentName(a), a.profile, device(a)))
+    .map((agent) => ({ agent, available: available.has(sourceKey(agent)) }))
+}
+
+function enterChoice(options) {
+  return options.length === 1 && options[0].available ? options[0].agent : null
+}
+
+function ownsDraft(agent, owner, stored, runtime) {
+  return !stored && !runtime && owner?.connectionId === agent.connectionId && owner.profile === agent.profile
+}
+
 const array = (value) => (Array.isArray(value) ? value : [])
 const clean = (value) => (typeof value === 'string' ? value.trim() : '')
 const target = (a) => a.targetProfile || a.profile
@@ -430,12 +462,6 @@ const tool = (title, onClick, child, active) =>
   )
 const item = (label, onSelect, checked = false) =>
   h(DropdownMenuItem, { key: label, onSelect }, label, checked && icon('Check'))
-const matches = (query, ...fields) =>
-  query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .every((word) => fields.join(' ').toLowerCase().includes(word))
 const seconds = () => Math.floor(Date.now() / 1000)
 function age(at) {
   const t = Math.max(0, seconds() - at)
@@ -563,26 +589,25 @@ function Row({ r, active, onOpen, onAction, branch, project, simple, copy }) {
   )
 }
 
-function picker(kind, agents, query, choose) {
-  const options = agents.filter((a) => matches(query, agentName(a), a.profile, device(a)))
+function picker(kind, options, choose) {
   return h(
     'div',
     { className: 'ha-list' },
     h('div', { className: 'ha-group' }, kind === 'bot' ? 'Open a Bot Chat' : 'Choose an agent'),
     options.length === 0 && h('div', { className: 'ha-note' }, 'No matching agents.'),
-    options.map((a) =>
+    options.map(({ agent: a, available }) =>
       h(
         'div',
         { key: sourceKey(a), className: 'ha-row' },
         h(
           'button',
-          { className: 'ha-open', onClick: () => choose(a) },
+          { className: 'ha-open', disabled: !available, onClick: () => choose(a) },
           avatar(a),
           h(
             'span',
             { className: 'ha-text' },
             h('span', { className: 'ha-label' }, agentName(a)),
-            h('span', { className: 'ha-line' }, device(a)),
+            h('span', { className: 'ha-line' }, available ? device(a) : `${device(a)} · Unavailable`),
           ),
         ),
       ),
@@ -593,7 +618,7 @@ function picker(kind, agents, query, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.1.4',
+  version: '0.1.5',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -663,10 +688,16 @@ export default {
         [revision, redraw] = useState(0)
       const [density, setDensity] = useState(() => host.settings.get('sessionListDensity'))
       const selected = useValue(host.state.focusedStoredSessionId),
-        owner = useValue(host.state.focusedSessionOwner)
+        owner = useValue(host.state.focusedSessionOwner),
+        runtime = useValue(host.state.focusedSessionId)
       const focusedBusy = useValue(host.state.busy),
         busy = useValue(host.state.busyBySession)
+      const [roster, setRoster] = useState(null)
+      const [draft, setDraft] = useState(null)
       const input = useRef(null)
+      useEffect(() => {
+        if (draft && !ownsDraft(draft, owner, selected, runtime)) setDraft(null)
+      }, [draft, owner, selected, runtime])
       useEffect(() => host.settings.subscribe('sessionListDensity', setDensity), [])
       const result = useQuery({ ...query, refetchInterval: 10000, refetchOnWindowFocus: true })
       useEffect(() => {
@@ -682,15 +713,20 @@ export default {
         storage.set('display', prefs)
         refresh()
       }
+      const current = result.data?.pages || pages
+      const agents = useMemo(() => orderedAgents(current), [current])
       const view = (k) => {
+        setRoster((k === 'new' || k === 'bot') && agents.length ? agents : null)
         switchMode(k)
         setText('')
         more(40)
         tell('')
       }
       const choosing = mode === 'new' || mode === 'bot'
-      const current = result.data?.pages || pages
-      const agents = current.filter((p) => !p.offline).map((p) => p.agent)
+      useEffect(() => {
+        if (choosing && !roster && agents.length) setRoster(agents)
+      }, [choosing, roster, agents])
+      const options = choosing ? pickerChoices(roster || [], current, text) : []
       const devices = new Map(current.map((p) => [p.agent.connectionId, device(p.agent)]))
       const snapshot = useMemo(
         () => merge(structuredClone(ledger), current, seconds()).items,
@@ -743,8 +779,10 @@ export default {
       async function open(a, r, bot = false) {
         const token = ++generation,
           valid = () => !disposed && token === generation
+        setDraft(null)
         view('')
         try {
+          if (!bot && !r?.bot) host.setWorkspaceScope?.('sessions')
           if (bot || r?.bot) await openBot(host, a, r?.id, valid)
           else if (r)
             await host.openSession(r.resolved_id || r.id, {
@@ -755,7 +793,23 @@ export default {
               expectHistory: r.message_count > 0,
             })
           else await host.newChat(routeFor(a))
-          if (valid() && r?.fresh) markRead([r])
+          if (!valid()) return
+          if (!bot && !r?.bot) {
+            const actual = host.state.focusedSessionOwner.get()
+            const stored = host.state.focusedStoredSessionId.get()
+            const correct = r
+              ? actual?.connectionId === a.connectionId && actual.profile === a.profile &&
+                [r.id, r.resolved_id].filter(Boolean).includes(stored)
+              : ownsDraft(a, actual, stored, host.state.focusedSessionId.get())
+            if (!correct) {
+              const message = `Could not confirm ${agentName(a)} · ${device(a)}. Check the destination before sending.`
+              tell(message)
+              host.notify({ kind: 'error', message })
+              return
+            }
+            if (!r) setDraft(a)
+          }
+          if (r?.fresh) markRead([r])
         } catch {
           if (valid())
             tell(
@@ -765,7 +819,13 @@ export default {
             )
         }
       }
-      const choose = (a) => open(a, null, mode === 'bot')
+      const choose = (a, bot = mode === 'bot') => {
+        if (!pages.some((p) => !p.offline && sourceKey(p.agent) === sourceKey(a))) {
+          tell('That agent is unavailable. Reopen the picker to refresh the list.')
+          return
+        }
+        open(a, null, bot)
+      }
       const section = (g) => {
         const rows = visible.filter((r) => r.group === g)
         if (!rows.length && (g !== 'past' || text || status)) return null
@@ -950,13 +1010,17 @@ export default {
                 value: text,
                 placeholder: choosing ? 'Find an agent' : 'Search chats',
                 onChange: (e) => {
+                  if (choosing) tell('')
                   setText(e.target.value)
                   more(40)
                 },
                 onKeyDown: (e) => {
                   if (choosing && e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                    const a = agents.find((a) => matches(text, agentName(a), a.profile, device(a)))
-                    if (a) open(a, null, e.shiftKey || mode === 'bot')
+                    e.preventDefault()
+                    e.stopPropagation()
+                    const a = enterChoice(options)
+                    if (a) choose(a, e.shiftKey || mode === 'bot')
+                    else tell('Select an available agent and machine, or narrow the search.')
                   }
                 },
               }),
@@ -978,7 +1042,10 @@ export default {
                 h('span', null, 'Bot Chat'),
               ),
             ),
-        (notice || warning) &&
+        draft && !mode && ownsDraft(draft, owner, selected, runtime) &&
+          h('div', { className: 'ha-pad ha-filter', role: 'status' },
+            `New chat · ${agentName(draft)} · ${device(draft)}`),
+        (notice || (!choosing && warning)) &&
           h(
             'div',
             { className: 'ha-pad ha-notice', role: 'status' },
@@ -1007,7 +1074,7 @@ export default {
             icon('X', 13),
           ),
         choosing
-          ? picker(mode, agents, text, choose)
+          ? picker(mode, options, choose)
           : h(
               'div',
               { className: 'ha-list' },

@@ -78,6 +78,8 @@ async function test() {
   for (const colorScheme of ['dark', 'light']) {
     await page.emulateMedia({ colorScheme })
     await page.mouse.move(0, 0)
+    // Hover may auto-scroll long lists; measure only after the row is in view.
+    await row.scrollIntoViewIfNeeded()
     const before = await row.boundingBox()
     await row.hover()
     const tip = page.locator('[data-slot="tooltip-content"]:visible').filter({ hasText: 'Studio' }).first()
@@ -121,7 +123,16 @@ async function test() {
   await restore.click()
   await button('Close search').click()
   await button('New chat').click()
-  await pane.getByPlaceholder('Find an agent').fill('Studio')
+  const picker = pane.getByPlaceholder('Find an agent')
+  await picker.fill('Hermes')
+  // The local and remote default profiles have the same display name.
+  assert.ok(await pane.locator('.ha-open').count() >= 2)
+  for (const key of ['Enter', 'Shift+Enter']) {
+    await picker.press(key)
+    await pane.getByText('Select an available agent and machine, or narrow the search.').waitFor()
+    assert.ok(await picker.isVisible())
+  }
+  await picker.fill('Studio')
   await pane.getByText('Studio', { exact: true }).first().waitFor()
   await page.keyboard.press('Escape')
   await button('Switch sidebar view').click()

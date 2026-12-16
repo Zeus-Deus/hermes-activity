@@ -4,6 +4,38 @@ export const agentName = (a) =>
   a.profileMetadata?.display_name || (a.profile === 'default' ? 'Hermes' : a.profile)
 export const device = (a) =>
   a.connectionLabel || (a.connectionKind === 'local' ? 'This device' : a.connectionKind)
+export const matches = (query, ...fields) =>
+  query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .every((word) => fields.join(' ').toLowerCase().includes(word))
+
+export function orderedAgents(pages) {
+  return pages.filter((p) => !p.offline).map((p) => p.agent).sort((a, b) =>
+    Number(b.connectionKind === 'local') - Number(a.connectionKind === 'local') ||
+    device(a).localeCompare(device(b)) || agentName(a).localeCompare(agentName(b)) ||
+    sourceKey(a).localeCompare(sourceKey(b)),
+  )
+}
+
+// A refresh completes in network order. Keep the rows where the user first
+// saw them and let a lost route disable its own slot rather than moving others.
+export function pickerChoices(snapshot, pages, query) {
+  const available = new Set(pages.filter((p) => !p.offline).map((p) => sourceKey(p.agent)))
+  return snapshot
+    .filter((a) => matches(query, agentName(a), a.profile, device(a)))
+    .map((agent) => ({ agent, available: available.has(sourceKey(agent)) }))
+}
+
+export function enterChoice(options) {
+  return options.length === 1 && options[0].available ? options[0].agent : null
+}
+
+export function ownsDraft(agent, owner, stored, runtime) {
+  return !stored && !runtime && owner?.connectionId === agent.connectionId && owner.profile === agent.profile
+}
+
 const array = (value) => (Array.isArray(value) ? value : [])
 const clean = (value) => (typeof value === 'string' ? value.trim() : '')
 const target = (a) => a.targetProfile || a.profile

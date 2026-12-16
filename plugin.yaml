@@ -1,0 +1,3 @@
+name: hermes-activity
+version: 0.2.0
+description: Syncs Activity review state between Desktop clients of one Hermes profile.

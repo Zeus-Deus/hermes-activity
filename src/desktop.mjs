@@ -3,7 +3,7 @@ import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { createSync, reviewKeys, applyReview, syncOrder } from './sync.mjs'
 import { alignWork, moveWork, workDrag } from './order.mjs'
 import { merge, act, routeFor, sourceKey } from './queue.mjs'
-import { collect, openBot, agentName, device, matches, orderedAgents, pickerChoices, enterChoice, ownsDraft } from './sources.mjs'
+import { collect, openBot, agentName, device, matches, orderedAgents, pickerChoices, enterChoice, ownsDraft, hoverProvider } from './sources.mjs'
 
 const {
   host,
@@ -178,6 +178,15 @@ function avatar(a, r) {
       h(SessionStatusDot, { className: 'ha-dot', storedSessionId: r.resolved_id || r.id }),
   )
 }
+function ProviderLine({ row }) {
+  const [provider, setProvider] = useState('')
+  useEffect(() => {
+    let active = true
+    hoverProvider(host, row).then(name => { if (active) setProvider(name) })
+    return () => { active = false }
+  }, [row.key, row.rev, row.model, row.pending, row.offline])
+  return provider ? info('Globe', `Provider: ${provider}`) : null
+}
 function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy }) {
   const name = agentName(r.agent),
     machine = device(r.agent),
@@ -257,7 +266,9 @@ function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy 
           info('Monitor', machine),
           info('AtSign', name),
           info('GitBranch', r.branch),
-          info('Cpu', r.model),
+          info('Cpu', r.model && `Model ID: ${r.model}`),
+          r.model && !r.pending && !r.offline &&
+            h(ProviderLine, { key: JSON.stringify([r.key, r.rev, r.model]), row: r }),
           h('span', { className: 'ha-tip-state' },
             [status || groups[r.group], r.at ? age(r.at) : ''].filter(Boolean).join(' · '),
           ),
@@ -308,7 +319,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.2.2',
+  version: '0.2.3',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)

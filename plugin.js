@@ -177,6 +177,26 @@ async function openBot(host, agent, expectedId, current = () => true) {
   })
 }
 
+// The compact listing includes a model ID, not its route. A catalog prefix
+// can name a different service. Read the owner only while its card is open;
+// never cache the rest of session.info (which can include prompt data).
+async function hoverProvider(host, row) {
+  if (row.pending || row.offline || !row.id || !row.model) return ''
+  const route = routeFor(row.agent)
+  try {
+    const info = await host.requestProfile(route, 'session.info', {
+      session_id: row.resolved_id || row.id,
+      profile: route.targetProfile,
+    }, 3500)
+    if (info?.lazy !== false || info.model !== row.model || info.profile_name !== route.targetProfile) return ''
+    const provider = clean(info.provider)
+    return /^(?!auto$|custom$)[\p{L}\p{N}][\p{L}\p{N} ._:-]{0,79}$/iu.test(provider) ? provider : ''
+  } catch {
+    // History and older gateways may have no live session to inspect.
+    return ''
+  }
+}
+
 // Keep display fields only. An unnamed chat gets a single line of its preview in memory.
 function summary(row, projects, bot = false) {
   const repo = clean(row.git_repo_root).split(/[\\/]/).filter(Boolean).pop()
@@ -821,6 +841,15 @@ function avatar(a, r) {
       h(SessionStatusDot, { className: 'ha-dot', storedSessionId: r.resolved_id || r.id }),
   )
 }
+function ProviderLine({ row }) {
+  const [provider, setProvider] = useState('')
+  useEffect(() => {
+    let active = true
+    hoverProvider(host, row).then(name => { if (active) setProvider(name) })
+    return () => { active = false }
+  }, [row.key, row.rev, row.model, row.pending, row.offline])
+  return provider ? info('Globe', `Provider: ${provider}`) : null
+}
 function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy }) {
   const name = agentName(r.agent),
     machine = device(r.agent),
@@ -900,7 +929,9 @@ function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy 
           info('Monitor', machine),
           info('AtSign', name),
           info('GitBranch', r.branch),
-          info('Cpu', r.model),
+          info('Cpu', r.model && `Model ID: ${r.model}`),
+          r.model && !r.pending && !r.offline &&
+            h(ProviderLine, { key: JSON.stringify([r.key, r.rev, r.model]), row: r }),
           h('span', { className: 'ha-tip-state' },
             [status || groups[r.group], r.at ? age(r.at) : ''].filter(Boolean).join(' · '),
           ),
@@ -951,7 +982,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.2.2',
+  version: '0.2.3',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)

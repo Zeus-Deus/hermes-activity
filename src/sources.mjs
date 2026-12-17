@@ -149,7 +149,7 @@ function combine(rows, bot, projects, active, roster, canShowPending) {
     item.background = Number(job?.background || 0)
     item.live =
       ids.map((id) => runtime.get(id)).find(Boolean) || (item.children || item.background ? 'work' : null)
-    item.unknown = !Array.isArray(active?.sessions) || !roster
+    item.unknown = !Array.isArray(active?.sessions) || !Array.isArray(roster?.sessions)
   }
   return output
 }
@@ -200,10 +200,12 @@ export async function collect(host, previous, cancelled) {
             .catch(() => null)
         if (!rosterByDevice.has(a.connectionId))
           rosterByDevice.set(a.connectionId, rpc('profiles.list', { include_sessions: true }))
+        // A shared secondary socket can be bound to the launch profile. Neither
+        // live read has a session_id for Desktop to infer the owner from.
         const [bots, active, roster, projects] = await Promise.all([
           rosterByDevice.get(a.connectionId),
-          rpc('session.active_list'),
-          rpc('subagent.roster'),
+          rpc('session.active_list', { profile: route.targetProfile }),
+          rpc('subagent.roster', { profile: route.targetProfile }),
           page.sessions.some((s) => s.project_id) ? rpc('projects.list') : null,
         ])
         const names = new Map(array(projects?.projects).map((p) => [p.id, clean(p.name)]))
@@ -220,7 +222,7 @@ export async function collect(host, previous, cancelled) {
         pages.push({
           agent: { ...a, installId: clean(bots?.install_id) },
           rows,
-          partial: !active?.sessions || !roster || (bot === undefined && !bots?.profiles),
+          partial: !Array.isArray(active?.sessions) || !Array.isArray(roster?.sessions) || (bot === undefined && !bots?.profiles),
           limited: page.total > page.sessions.length,
         })
       } catch {

@@ -308,7 +308,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.2.1',
+  version: '0.2.2',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)

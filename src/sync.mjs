@@ -1,4 +1,5 @@
 import { routeFor } from './queue.mjs'
+import { agentName, device } from './sources.mjs'
 
 const syncSlot = 'activity-sync-v1'
 const opaqueId = s => typeof s === 'string' && /^[a-f0-9]{32}$/.test(s)
@@ -50,8 +51,8 @@ function validRecord(r) {
 export function createSync(storage, request, changed, automatic = true) {
   let state = storage.get(syncSlot, null) || null
   let timer, running, stopped = false, failures = 0, error = '', connecting = false, epoch = 0
-  let storageFailed = false
-  const info = () => ({ route: state?.route, pending: state?.outbox.length || 0,
+  let storageFailed = false, verified = false
+  const info = () => ({ route: state?.route, label: state?.label, verified, pending: state?.outbox.length || 0,
     conflict: !!state?.conflict, connecting, error: storageFailed ? 'storage' : error })
   const persist = () => {
     try { storageFailed = storage.set(syncSlot, state) === false }
@@ -139,11 +140,14 @@ export function createSync(storage, request, changed, automatic = true) {
         if (following) following.base = ack.record.seq
       }
     }
+    const firstCheck = !verified
+    verified = true
     s.cursor = last
     const recovered = error
     error = ''
     failures = 0
     if (batch.length || r.changes.length || recovered || storageFailed) persist()
+    else if (firstCheck) changed()
     return r.more || s.outbox.length > 0
   }
   function tick() {
@@ -164,6 +168,20 @@ export function createSync(storage, request, changed, automatic = true) {
     running = flight
     return flight
   }
+  async function checkNow() {
+    const selected = state
+    if (!selected || stopped) return false
+    while (!stopped && selected === state && await tick()) { /* drain paged changes */ }
+    return selected === state && !stopped && verified && !error && !storageFailed && !selected.outbox.length
+  }
+  function rememberHost(agent) {
+    if (!state || state.label || !agent?.connectionLabel) return
+    const r = state.route
+    if (r.connectionId !== agent.connectionId || r.profile !== agent.profile ||
+        r.targetProfile !== (agent.targetProfile || agent.profile)) return
+    state.label = `${device(agent)} · ${agentName(agent)}`
+    persist()
+  }
   async function connect(agent) {
     if (state || stopped || connecting) return
     const attempt = ++epoch
@@ -174,7 +192,7 @@ export function createSync(storage, request, changed, automatic = true) {
       const hello = await call(route,null,0,[])
       if (stopped || epoch !== attempt) return
       if (hello?.protocol !== 1 || !opaqueId(hello.server) || hello.cursor !== 0) throw Error('unsupported')
-      state = { route, server: hello.server, cursor: 0, records: {}, outbox: [] }
+      state = { route, label: `${device(agent)} · ${agentName(agent)}`, server: hello.server, cursor: 0, records: {}, outbox: [] }
       error = ''
       persist()
       while (!stopped && epoch === attempt && await tick()) { /* drain the initial snapshot */ }
@@ -187,6 +205,7 @@ export function createSync(storage, request, changed, automatic = true) {
     ++epoch
     clearTimeout(timer)
     state = null
+    verified = false
     running = null
     error = ''
     failures = 0
@@ -194,6 +213,6 @@ export function createSync(storage, request, changed, automatic = true) {
   }
   function stop() { stopped = true; clearTimeout(timer) }
   schedule(300)
-  return { info, read, write, seed, tick, connect, stop, disconnect, orderOp,
+  return { info, read, write, seed, tick, connect, stop, disconnect, orderOp, checkNow, rememberHost,
     dismiss() { if (state) { state.conflict = false; persist() } } }
 }

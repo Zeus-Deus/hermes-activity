@@ -102,3 +102,30 @@ test('same revision settled on two laptops is not a conflict',async t=>{
   a.write(key,'past');b.write(key,'past');await a.tick();await b.tick()
   assert.equal(b.info().conflict,false);assert.equal(b.info().pending,0)
 })
+test('the chosen default has a persistent display label even before the fleet reconnects', async t => {
+  const rpc = lab(t), store = storage(), a = start(rpc, store)
+  const selected = {...hub, connectionLabel:'Study',profileMetadata:{ display_name:'Writer' }}
+  await a.connect(selected)
+  assert.equal(a.info().label, 'Study · Writer')
+  a.stop()
+  const b = start(async route => { assert.equal(route.connectionId,'desk'); throw Error('offline') }, store)
+  assert.equal(b.info().label, 'Study · Writer')
+  await b.tick()
+  assert.equal(b.info().error,'offline')
+  assert.equal(b.info().label, 'Study · Writer')
+  b.disconnect()
+  assert.equal(start(rpc,store).info().label, undefined)
+})
+
+test('manual checks report success even with no remote changes, never after failure', async t => {
+  const rpc = lab(t), store = storage()
+  let offline = false
+  const a = start(async (...args) => {if (offline) throw Error('offline');return rpc(...args)},store)
+  await a.connect(hub)
+  assert.equal(await a.checkNow(), true)
+  offline = true
+  assert.equal(await a.checkNow(), false)
+  assert.equal(a.info().error, 'offline')
+  offline = false
+  assert.equal(await a.checkNow(), true)
+})

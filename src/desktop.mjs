@@ -103,6 +103,14 @@ const style = `
 [data-hermes-activity] .ha-row:is(:hover,:focus-within) .ha-action,[data-hermes-activity] .ha-action.ha-always {opacity:1;pointer-events:auto}
 [data-hermes-activity] .ha-row:is(:hover,:focus-within):has(.ha-action) .ha-time,[data-hermes-activity] .ha-row:has(.ha-always) .ha-time {visibility:hidden}
 [data-hermes-activity] .ha-row:has(.ha-action) .ha-label {padding-right:.25rem}
+[data-hermes-activity] .ha-sync {padding:.85rem .65rem;color:var(--muted);font-size:.8125rem;line-height:1.55}
+[data-hermes-activity] .ha-sync strong {display:block;font-size:.95rem;font-weight:600;color:var(--ui-text-primary);overflow-wrap:anywhere;margin:.12rem 0 .45rem}
+[data-hermes-activity] .ha-sync-state {display:flex;align-items:center;gap:.4rem;color:var(--ui-text-primary);margin-bottom:.25rem}
+[data-hermes-activity] .ha-sync-state svg {color:var(--brand);flex:none}
+[data-hermes-activity] .ha-sync-actions {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:.85rem}
+[data-hermes-activity] .ha-sync-actions button {color:var(--muted);font-weight:500;min-height:1.95rem;padding:0 .6rem;border-radius:var(--control)}
+[data-hermes-activity] .ha-sync-actions button:first-child {color:var(--ui-text-primary);background:var(--action);box-shadow:inset 0 0 0 1px var(--rim)}
+[data-hermes-activity] .ha-sync-actions button:hover {background:var(--hover);color:var(--ui-text-primary)}
 [data-hermes-activity] .ha-note {padding:1rem .7rem;color:var(--muted);font-size:.83rem;line-height:1.5}
 [data-hermes-activity] .ha-link {color:var(--brand);font-size:.8rem;margin:.5rem .7rem;text-align:left}
 /* Search takes the split's 40px row on a rim instead of a fill, so the list under it never moves. */
@@ -300,7 +308,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.2.0',
+  version: '0.2.1',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -469,6 +477,17 @@ export default {
       const [syncPanel, showSync] = useState(false)
       const [confirmOff, askOff] = useState(false)
       const activitySync = sync.info()
+      const [manual, setManual] = useState('')
+      useEffect(() => {
+        if (manual !== 'done') return
+        const timer = setTimeout(() => setManual(''), 3500)
+        return () => clearTimeout(timer)
+      }, [manual])
+      async function checkNow() {
+        setManual('checking')
+        const ok = await sync.checkNow()
+        if (!disposed) setManual(ok ? 'done' : '')
+      }
       const change = (k) => {
         prefs[k] = k === 'projects' ? prefs[k] === false : !prefs[k]
         storage.set('display', prefs)
@@ -673,6 +692,9 @@ export default {
             h('button', { className: 'ha-link', onClick: () => more(limit + 40) }, 'Show more'),
         )
       }
+      const syncHost = activitySync.route && current.find(p => sourceKey(p.agent) === sourceKey(activitySync.route))?.agent
+      const hostLabel = syncHost ? `${device(syncHost)} · ${agentName(syncHost)}` : activitySync.label
+      useEffect(() => { if (syncHost) sync.rememberHost(syncHost) }, [syncHost, activitySync.label])
       const filters = h(
         DropdownMenu,
         null,
@@ -721,7 +743,14 @@ export default {
           item('Show branch', () => change('branch'), prefs.branch),
           item('Simple labels', () => change('simple'), prefs.simple),
           h(DropdownMenuSeparator),
-          item('Activity Sync', () => { view(''); askOff(false); showSync(true) }),
+          h(DropdownMenuItem, {
+            onSelect: () => { view(''); askOff(false); showSync(true) },
+            'aria-label': 'Activity Sync',
+          }, 'Activity Sync', hostLabel && h('span', {
+            style: { marginLeft:'auto', paddingLeft:'.8rem', color:'var(--ui-text-secondary)',
+              fontSize:'.78rem', maxWidth:'10rem', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' },
+            title: `Default sync device: ${hostLabel}`,
+          }, hostLabel)),
           item('Refresh', () => { result.refetch(); sync.tick() }),
         ),
       )
@@ -777,7 +806,6 @@ export default {
         invalid: 'Sync paused · check companion version',
         op_reused: 'Sync paused · conflicting operation',
       }[activitySync.error] || (activitySync.conflict ? 'Sync kept the first saved change' : '')
-      const syncHost = activitySync.route && current.find(p => sourceKey(p.agent) === sourceKey(activitySync.route))?.agent
       const configure = async a => {
         tell('')
         try {
@@ -790,19 +818,28 @@ export default {
       }
       const setup = syncPanel && h('div', { className: 'ha-list' },
         h('div', { className:'ha-pad ha-filter' }, 'Activity Sync', tool('Close sync', () => showSync(false), icon('X'))),
-        activitySync.route ? h('div', { className:'ha-note' },
-          h('strong', null, syncHost ? `${device(syncHost)} · ${agentName(syncHost)}` : 'Saved sync host'),
-          h('p',null, syncWarning || (activitySync.pending ? 'Syncing…' : 'Connected')),
-          h('p',null, `${activitySync.pending} pending · Reviews and Working order`),
-          h('button',{className:'ha-link', onClick:()=>sync.tick()},'Sync now'),
-          activitySync.conflict && h('button',{className:'ha-link',onClick:()=>sync.dismiss()},'Dismiss conflict'),
+        activitySync.route ? h('div', { className:'ha-sync' },
+          h('div', null, activitySync.error === 'storage' ? 'Sync device · not saved' : 'Default sync device'),
+          h('strong', null, hostLabel || 'Resolving saved device…'),
+          h('div', { className:'ha-sync-state', role:'status' },
+            syncWarning ? null : icon(activitySync.verified && manual !== 'checking' ? 'Check' : 'RefreshCw',14),
+            syncWarning || (activitySync.connecting || !activitySync.verified ? 'Connecting…' :
+              manual === 'checking' || activitySync.pending ? 'Syncing…' : manual === 'done' ? 'Up to date' : 'Connected')),
+          h('div', null, activitySync.error === 'storage' ? 'This choice may not survive a restart.' :
+            `Automatic sync on · ${activitySync.pending} pending`),
+          h('div', null, 'Reviews and Working order'),
           confirmOff && h('p',null,'Keep your local queue and host data. Pending sync changes on this device will be discarded.'),
-          h('button',{className:'ha-link',onClick:()=>{
-            if (!confirmOff) return askOff(true)
-            sync.disconnect(); identities.clear(); rememberOrder(null); askOff(false)
-          }},confirmOff ? 'Confirm disconnect' : 'Disconnect'),
+          h('div', { className:'ha-sync-actions' },
+            h('button', { onClick:checkNow, disabled:manual === 'checking' || activitySync.connecting },
+              manual === 'checking' ? 'Syncing…' : 'Sync now'),
+            activitySync.conflict && h('button',{onClick:()=>sync.dismiss()},'Dismiss conflict'),
+            h('button',{onClick:()=>{
+              if (!confirmOff) return askOff(true)
+              setManual(''); sync.disconnect(); identities.clear(); rememberOrder(null); askOff(false)
+            }},confirmOff ? 'Confirm disconnect' : 'Disconnect'),
+          ),
         ) : h('div',null,
-          h('div',{className:'ha-note'},'Choose the same trusted profile on each device. Enable the Hermes Activity backend plugin there first. Everyone with session control on it can see and change shared review state and order. No chat text is sent.'),
+          h('div',{className:'ha-note'},'Choose your default sync device and profile. Activity remembers this choice and syncs automatically. Enable the Hermes Activity backend plugin there first. Everyone with session control on it can see and change shared review state and order. No chat text is sent.'),
           activitySync.connecting && h('div',{className:'ha-note'},'Connecting…'),
           ...agents.map(a=>h('button',{className:'ha-open',key:sourceKey(a),disabled:activitySync.connecting,onClick:()=>configure(a)},
             avatar(a), h('span',{className:'ha-text'},h('span',{className:'ha-label'},agentName(a)),h('span',{className:'ha-line'},device(a))))),

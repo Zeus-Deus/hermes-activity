@@ -2,9 +2,11 @@
 
 One review queue for chats across the agents and machines connected to **Hermes Desktop**. See what needs you, what's still running and which replies you haven't finished reviewing, without remembering which agent you asked.
 
-<img src="docs/activity.png" alt="Hermes Activity showing seven replies from two machines, with project names and a collapsed Settled section" width="340">
+<a href="docs/activity.png"><img src="docs/activity.png" alt="Four Activity sidebar views: the menu for switching back to Chats, grouped chats, tinted groups with Release folded, and four chats in Working" width="100%"></a>
 
-Real Desktop pane with synthetic conversations, machines and projects. This is a community plugin built on the [official Hermes Desktop Plugin SDK](https://hermesagent.com/docs/developer-guide/desktop-plugin-sdk), not a Nous Research product or a fork. Activity works locally by default. Optional cross-device sync needs one trusted Hermes profile, not a Desktop fork, separate service or model.
+*Hermes Desktop with sample chats and machines. To return to Chats, open the **Activity** menu at the top of the sidebar and choose **Chats**.*
+
+This is a community plugin built on the [official Hermes Desktop Plugin SDK](https://hermesagent.com/docs/developer-guide/desktop-plugin-sdk), not a Nous Research product or a fork. Activity works locally by default. Optional cross-device sync needs one trusted Hermes profile, not a Desktop fork, separate service or model.
 
 ## Install once on the desktop
 

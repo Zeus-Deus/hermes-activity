@@ -163,6 +163,7 @@ function summary(row, projects, bot = false) {
       : clean(row.title) || clean(row.preview).split('\n')[0].slice(0, 100) || 'Untitled chat',
     bot,
     message_count: row.message_count,
+    pinned: typeof row.pinned === 'boolean' ? row.pinned : undefined,
     unread: row.unread === true,
     last_active: row.last_active || row.last_activity_at,
     started_at: row.started_at,
@@ -195,7 +196,10 @@ function combine(rows, bot, projects, active, roster, canShowPending) {
     if ([bot?.id, bot?.resolved_id].includes(r.id)) continue
     if (r.message_count || runtime.has(r.id) || jobs.has(r.id)) output.push(summary(r, projects))
   }
-  if (bot?.id) output.push(summary(bot, projects, true))
+  if (bot?.id) {
+    const stored = rows.find(r => r.id === bot.id)
+    output.push(summary({ ...bot, pinned: stored?.pinned ?? bot.pinned }, projects, true))
+  }
   // A just-started session may not have its first committed message yet.
   // Never navigate to an unconfirmed live key (it could be a runtime id).
   const known = new Set([...rows, ...output].flatMap((r) => [r.id, r.resolved_id, r._lineage_root_id]))

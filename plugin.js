@@ -252,6 +252,7 @@ function summary(row, projects, bot = false) {
       : clean(row.title) || clean(row.preview).split('\n')[0].slice(0, 100) || 'Untitled chat',
     bot,
     message_count: row.message_count,
+    pinned: typeof row.pinned === 'boolean' ? row.pinned : undefined,
     unread: row.unread === true,
     last_active: row.last_active || row.last_activity_at,
     started_at: row.started_at,
@@ -284,7 +285,10 @@ function combine(rows, bot, projects, active, roster, canShowPending) {
     if ([bot?.id, bot?.resolved_id].includes(r.id)) continue
     if (r.message_count || runtime.has(r.id) || jobs.has(r.id)) output.push(summary(r, projects))
   }
-  if (bot?.id) output.push(summary(bot, projects, true))
+  if (bot?.id) {
+    const stored = rows.find(r => r.id === bot.id)
+    output.push(summary({ ...bot, pinned: stored?.pinned ?? bot.pinned }, projects, true))
+  }
   // A just-started session may not have its first committed message yet.
   // Never navigate to an unconfirmed live key (it could be a runtime id).
   const known = new Set([...rows, ...output].flatMap((r) => [r.id, r.resolved_id, r._lineage_root_id]))
@@ -442,13 +446,93 @@ function assignFolder(folders, key, name) {
   return next.filter(f => f.keys.length)
 }
 
+// A row carries its key and original folder (if any). A header carries just
+// the folder name. Resolve both against the full, current status, not the
+// filtered or folded subset the pointer happened to see.
+function applyDrop(order, folders, source, target, position) {
+  const blocks = groupRows(order.map(key => ({ key })), folders)
+  const locate = ({ key, folder }) => blocks.find(block =>
+    block.folder?.name === folder && (key ? block.rows.some(r => r.key === key) : !!folder))
+  const from = locate(source), to = locate(target)
+  const inside = position === 'inside', after = position === 'after'
+  if (!from || (!to && (target.key || target.folder))) return null
+  if (inside && (!source.key || !to?.folder || from === to)) return null
+  if (!source.key && (from === to || (target.key && target.folder))) return null
+  if (source.key && target.key && source.folder === target.folder) {
+    const next = moveWork(order, source.key, target.key, after, folders)
+    return next === order ? null : { order: next, folders }
+  }
+
+  const destination = inside || target.key ? target.folder : undefined
+  const membership = source.key && destination !== source.folder
+    ? assignFolder(folders, source.key, destination) : folders
+  // Flatten in visual order before splicing: removing the first child of
+  // a group must not move its other children past an intervening loose row.
+  const flat = blocks.flatMap(block => block.rows.map(row => row.key))
+  const moving = source.key ? [source.key] : from.rows.map(row => row.key)
+  const anchor = target.key || (after || inside ? to?.rows.at(-1)?.key : to?.rows[0].key)
+  const index = anchor ? flat.indexOf(anchor) + Number(after || inside) : after ? flat.length : 0
+  const excluded = new Set(moving)
+  const keep = key => !excluded.has(key)
+  const next = [...flat.slice(0, index).filter(keep), ...moving, ...flat.slice(index).filter(keep)]
+  if (membership === folders && next.every((key, i) => key === flat[i])) return null
+  return { order: next, folders: membership }
+}
+
+const dragItem = '[data-work], [data-folder]'
+function descriptor(node) {
+  return { key: node.dataset.work, folder: node.closest('[data-folder]')?.dataset.folder }
+}
+
+// Lines mean insertion at that indentation; a highlighted header means join.
+// The gutter and outer edges are exits even if every chat is grouped.
+function dropAt(d) {
+  const hit = d.section.ownerDocument.elementFromPoint(d.x, d.y)
+  if (!hit || !d.list.contains(hit)) return
+  const section = hit.closest('[data-lane]')
+  if (section !== d.section) {
+    if (hit === d.list && d.y >= d.section.getBoundingClientRect().bottom && !d.section.nextElementSibling)
+      return [d.section, 'after']
+    return
+  }
+  const item = hit.closest(dragItem)
+  if (!item) {
+    if (hit.closest('.ha-group')) return [section, 'before']
+    if (hit === section) {
+      const next = [...section.children].find(el => el.matches(dragItem) && el.getBoundingClientRect().top > d.y)
+      return next ? [next, 'before'] : [section, 'after']
+    }
+    return
+  }
+  const folder = item.closest('[data-folder]')
+  if (folder) {
+    const box = folder.getBoundingClientRect()
+    if (!d.origin.key || !item.dataset.work || d.y >= box.bottom - 5) {
+      if (folder === d.source) return
+      const head = hit.closest('.ha-folder-head')?.getBoundingClientRect()
+      if (d.origin.key && head && d.y > box.top + 6 && d.y < box.bottom - 5 &&
+          d.origin.folder !== folder.dataset.folder) return [folder, 'inside']
+      // Dropping one header on another must work in both directions, even
+      // when the destination is taller than the viewport.
+      if (!d.origin.key && head) {
+        const down = d.source.getBoundingClientRect().top < head.top
+        return [folder, d.y < head.top + head.height * (down ? .4 : .6) ? 'before' : 'after']
+      }
+      return [folder, d.y < box.top + box.height / 2 ? 'before' : 'after']
+    }
+  }
+  if (item === d.source) return
+  const box = item.getBoundingClientRect()
+  return [item, d.y < box.top + box.height / 2 ? 'before' : 'after']
+}
+
 // Pointer capture keeps a drag inside Activity. No host session moves or
 // native drop payloads. Track keys (never indexes) across live refreshes.
 function workDrag(commit) {
   let drag, suppress
   function finish(drop) {
     if (!drag) return
-    const { button, started, source, target, after, frame, pointer } = drag
+    const { button, started, source, origin, target, position, section, frame, pointer } = drag
     drag = null
     cancelAnimationFrame(frame)
     if (button.hasPointerCapture(pointer)) button.releasePointerCapture(pointer)
@@ -456,10 +540,8 @@ function workDrag(commit) {
     target?.removeAttribute('data-insert')
     if (!started) return
     suppress = button
-    if (drop && source.isConnected && target?.isConnected &&
-        source.dataset.group === target.dataset.group && source.closest('section') === target.closest('section')) {
-      commit(source.dataset.work, target.dataset.work, after, source.dataset.group)
-    }
+    if (drop && section.isConnected && section.contains(source) && target && section.contains(target))
+      commit(origin, descriptor(target), position, section.dataset.lane)
   }
   function update() {
     const d = drag
@@ -467,15 +549,11 @@ function workDrag(commit) {
     const box = d.list.getBoundingClientRect()
     const speed = d.y < box.top + 24 ? -8 : d.y > box.bottom - 24 ? 8 : 0
     if (speed) d.list.scrollTop += speed
-    const row = d.section.ownerDocument.elementFromPoint(d.x, d.y)?.closest('[data-work]')
     d.target?.removeAttribute('data-insert')
-    d.target = null
-    if (row && row !== d.source && row.closest('section') === d.section) {
-      d.target = row
-      const rect = row.getBoundingClientRect()
-      d.after = d.y >= rect.top + rect.height / 2
-      row.dataset.insert = d.after ? 'after' : 'before'
-    }
+    const [target, position] = dropAt(d) || []
+    d.target = target
+    d.position = position
+    if (target) target.dataset.insert = position
     if (speed) d.frame = requestAnimationFrame(update)
   }
   return {
@@ -485,8 +563,8 @@ function workDrag(commit) {
         if (!e.isPrimary || e.button !== 0 || e.pointerType === 'touch') return
         finish(false)
         suppress = null
-        const button = e.currentTarget, source = button.closest('[data-work]')
-        drag = { button, source, pointer: e.pointerId, section: source.closest('section'),
+        const button = e.currentTarget, source = button.closest(dragItem)
+        drag = { button, source, origin: descriptor(source), pointer: e.pointerId, section: source.closest('[data-lane]'),
           list: source.closest('.ha-list'), x: e.clientX, y: e.clientY }
         button.setPointerCapture(e.pointerId)
       },
@@ -518,11 +596,11 @@ function workDrag(commit) {
         if (!e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
         e.preventDefault()
         e.stopPropagation()
-        const source = e.currentTarget.closest('[data-work]')
+        const source = e.currentTarget.closest(dragItem)
         const after = e.key === 'ArrowDown'
         const sibling = after ? source.nextElementSibling : source.previousElementSibling
-        if (sibling?.dataset.work && sibling.dataset.group === source.dataset.group)
-          commit(source.dataset.work, sibling.dataset.work, after, source.dataset.group)
+        if (sibling?.matches(dragItem))
+          commit(descriptor(source), descriptor(sibling), after ? 'after' : 'before', source.closest('[data-lane]').dataset.lane)
       },
     },
   }
@@ -837,9 +915,13 @@ const style = `
 [data-hermes-activity] .ha-folder .ha-row:not(:last-child) .ha-open::before {content:"";position:absolute;inset-inline-start:-.78rem;top:calc(50% - .5rem);bottom:0;border-inline-start:1px solid var(--rail);pointer-events:none}
 [data-hermes-activity] .ha-past {border-top:1px solid var(--line);padding:.25rem var(--portal-sidebar-gutter,1rem) .6rem}
 [data-hermes-activity] .ha-row {position:relative;display:flex;align-items:center;border-radius:var(--portal-sidebar-machine-radius,.65rem);margin-block:.12rem}
-[data-hermes-activity] [data-work] .ha-open {cursor:grab;user-select:none}
-[data-hermes-activity] [data-moving] .ha-open {cursor:grabbing;opacity:.58}
-[data-hermes-activity] [data-insert]::after {content:"";position:absolute;inset-inline:0;height:2px;pointer-events:none;background:var(--brand);border-radius:1px;z-index:2}
+[data-hermes-activity] :is([data-lane],[data-folder]) {position:relative}
+[data-hermes-activity] [data-lane]:has([data-folder]) {padding-bottom:.55rem}
+[data-hermes-activity] :is([data-work] .ha-open,[data-folder] .ha-fold:enabled) {cursor:grab;user-select:none}
+[data-hermes-activity] [data-moving] {opacity:.55}
+[data-hermes-activity] [data-moving] :is(.ha-open,.ha-fold) {cursor:grabbing}
+[data-hermes-activity] [data-insert=inside] > .ha-folder-head {box-shadow:inset 0 0 0 2px var(--folder);background:color-mix(in srgb,var(--folder) 16%,transparent)}
+[data-hermes-activity] [data-insert]:not([data-insert=inside])::after {content:"";position:absolute;inset-inline:0;height:2px;pointer-events:none;background:var(--brand);border-radius:1px;z-index:2}
 [data-hermes-activity] [data-insert=before]::after {top:-2px}
 [data-hermes-activity] [data-insert=after]::after {bottom:-2px}
 [data-hermes-activity] .ha-row[aria-current=true] {background:var(--portal-sidebar-row-selected,var(--hover));box-shadow:inset 0 0 0 1px var(--portal-sidebar-row-selected-rule,var(--brand))}
@@ -1014,7 +1096,7 @@ function folderMenu(folder, folders, onGroup) {
       folder && menuAction('Remove from group', 'remove', () => onGroup(null))))
 }
 
-function Folder({ folder, status, members, tint, search, update, edit, renderRow, isCurrent }) {
+function Folder({ folder, status, members, tint, search, update, edit, renderRow, isCurrent, drag }) {
   const closed = folder.closed.includes(status)
   const collapsed = closed && !search
   const toggle = () => update({ ...folder, closed: closed
@@ -1024,12 +1106,12 @@ function Folder({ folder, status, members, tint, search, update, edit, renderRow
     h(Item, { key: 'edit', onSelect: edit }, 'Edit group…'),
     h(Item, { key: 'remove', onSelect: () => update(null) }, 'Ungroup chats'),
   ]
-  return h('section', { className: 'ha-folder', style: { '--folder': color,
+  return h('section', { className: 'ha-folder', 'data-folder': drag ? folder.name : undefined, style: { '--folder': color,
     background: tint ? SDK.profileColorSoft(color, 9) : undefined } },
     h('div', { className: 'ha-folder-head' },
       h(SDK.ContextMenu, null,
         h(SDK.ContextMenuTrigger, { asChild: true },
-          h('button', { className: 'ha-fold', 'aria-expanded': !collapsed, disabled: search, onClick: toggle },
+          h('button', { className: 'ha-fold', 'aria-expanded': !collapsed, disabled: search, onClick: toggle, ...drag },
             icon(collapsed ? 'ChevronRight' : 'ChevronDown', 13), folderIcon(folder),
             h('span', null, folder.name), h('small', null, members.length))),
         h(SDK.ContextMenuContent, null, actions(SDK.ContextMenuItem))),
@@ -1147,11 +1229,8 @@ function Row({ r, active, drag, onOpen, onAction, onRename, onPin, onRead, branc
     h(SDK.ContextMenuContent, null,
       !r.bot && menuAction(copy.openInNewTab, 'add', () => onOpen('tab'), r.offline),
       !r.bot && menuAction(copy.rename, 'edit', onRename, r.offline),
-      // The public SDK exposes a pin setter, not the current pin state.
-      ...[true, false].map(pin => h(SDK.ContextMenuItem, {
-        key: String(pin), disabled: r.offline || r.ambiguous || !host.sessions?.pin,
-        onSelect: () => onPin(pin),
-      }, h(Codicon, { name: pin ? 'pin' : 'pinned', size: '.875rem' }), pin ? copy.pin : copy.unpin)),
+      r.pinned !== undefined && menuAction(r.pinned ? copy.unpin : copy.pin,
+        r.pinned ? 'pinned' : 'pin', () => onPin(!r.pinned), r.offline || r.ambiguous || !host.sessions?.pin),
       r.fresh && !r.offline && menuAction(copy.markRead, 'mail-read', onRead),
       h(SDK.CopyButton, { appearance: 'context-menu-item', label: copy.copyId,
         text: r.resolved_id || r.id, errorMessage: copy.copyIdFailed, iconClassName: 'size-3.5 text-current' }),
@@ -1239,6 +1318,8 @@ export default {
       }
     }
     const listeners = new Set()
+    // Bridge Desktop's asynchronous writes until the routed listing catches up.
+    const pendingPins = new Map()
     const identities = new Map()
     let rows = [], scan = 0
     let applied = storage.get('applied-order-v1', null)
@@ -1306,6 +1387,11 @@ export default {
         if (cancelled()) return null
         pages = result.pages
         rows = merge(ledger, pages, seconds()).items
+        for (const [key, pin] of pendingPins) {
+          const row = rows.find(r => r.key === key)
+          if (pin.until <= Date.now() || !row || row.agent.installId !== pin.install ||
+              (!row.offline && row.pinned === pin.value)) pendingPins.delete(key)
+        }
         save()
         identify().catch(() => notify())
         return result
@@ -1366,6 +1452,8 @@ export default {
         const target = pinTarget(row, rows)
         if (!target) return tell('Cannot confirm a unique chat for this pin.')
         host.sessions.pin(target, pinned)
+        pendingPins.set(row.key, { value: pinned, install: row.agent.installId, until: Date.now() + 5000 })
+        refresh()
       }
       async function rename(value) {
         await renameChat(host, renaming, rows, value, () => !disposed && rows.some(r =>
@@ -1444,9 +1532,12 @@ export default {
         owner?.connectionId === r.agent.connectionId &&
         owner?.profile === r.agent.profile &&
         selected === (r.resolved_id || r.id)
-      const drag = useMemo(() => workDrag((key, target, after, group) => {
-        const next = moveWork(orders[group], key, target, after, prefs.groups ? folders : [])
-        if (next === orders[group]) return
+      const drag = useMemo(() => workDrag((source, target, position, group) => {
+        const active = prefs.groups ? folders : []
+        const drop = applyDrop(orders[group], active, source, target, position)
+        if (!drop) return
+        if (drop.folders !== active) saveFolders(drop.folders)
+        const next = drop.order
         storeOrder(group, next)
         if (group === 'work' && sync.info().route) {
           const ranks = [...new Set(next.map(k => identities.get(k)?.worker).filter(Boolean))]
@@ -1463,6 +1554,8 @@ export default {
         .map((r) => ({ ...r }))
         .map((r) => {
           r.ambiguous = duplicates.has(r.resolved_id || r.id)
+          const pin = pendingPins.get(r.key)
+          if (pin && pin.until > Date.now() && pin.install === r.agent.installId) r.pinned = pin.value
           if (!r.offline && focusedBusy && isCurrent(r) && r.group !== 'need') r.group = 'work'
           return r
         })
@@ -1607,10 +1700,11 @@ export default {
         })
         return h(
           'section',
-          { key: g },
+          { key: g, 'data-lane': order ? g : undefined },
           header,
           !collapsed && groupRows(rows.slice(0, limit), activeFolders).map(({ folder, rows: members }) =>
             folder ? h(Folder, { key: `folder:${folder.name}`, folder, status: g, members, renderRow,
+              drag: order ? drag.events : undefined,
               tint: prefs.tint, search: !!text.trim(), isCurrent, edit: () => editFolder(folder),
               update: next => replaceFolder(folder, next),
             }) : renderRow(members[0])),
@@ -1669,7 +1763,7 @@ export default {
           item('Show projects', () => change('projects'), prefs.projects !== false),
           item('Show branch', () => change('branch'), prefs.branch),
           item('Simple labels', () => change('simple'), prefs.simple),
-          item('Chat groups (Beta)', () => change('groups'), prefs.groups),
+          item('Chat groups', () => change('groups'), prefs.groups),
           prefs.groups && item('Group color background', () => change('tint'), prefs.tint),
           h(DropdownMenuSeparator),
           h(DropdownMenuItem, {

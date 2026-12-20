@@ -16,6 +16,12 @@ async function read(rows, sessionRows = []) {
   }
   return (await collect(host, [], () => false)).pages
 }
+test('keep native pin status on the matching chat, not in the review ledger', async () => {
+  const pages = await read([true, false, undefined].map((pinned, i) =>
+    ({ id: `chat-${i}`, message_count: 1, pinned })))
+  assert.deepEqual(pages[0].rows.map(r => r.pinned), [true, false, undefined])
+  assert.doesNotMatch(JSON.stringify(merge({}, pages, 200).state), /pinned/)
+})
 test('use a short first-line preview for otherwise indistinguishable unnamed chats, never persist it', async () => {
   const pages = await read([{ id: 'one', message_count: 1, preview: 'Review proposed release\nDetails' }])
   assert.equal(pages[0].rows[0].title, 'Review proposed release')

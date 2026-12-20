@@ -69,7 +69,7 @@ async function test() {
   const menuItem = name => page.getByRole('menuitem', { name, exact: true })
   // A prior run may have left the remote chat inside a folded group.
   if (await menuItem('Group color background').count()) {
-    await menuItem('Chat groups (Beta)').click()
+    await menuItem('Chat groups').click()
     await button('Filters').click()
   }
   await page.getByText('Show branch', { exact: true }).first().click()
@@ -121,12 +121,17 @@ async function test() {
   }
   await page.emulateMedia({ colorScheme: null })
   await row.click({ button: 'right' })
-  for (const name of ['Rename…', 'Pin', 'Unpin', 'Copy ID']) {
+  for (const name of ['Rename…', 'Pin', 'Copy ID']) {
     const action = page.getByRole('menuitem', { name, exact: true })
     await action.waitFor()
     assert.ok(await action.isEnabled())
   }
-  await page.keyboard.press('Escape')
+  assert.equal(await menuItem('Unpin').count(), 0)
+  await menuItem('Pin').click()
+  await row.click({ button: 'right' })
+  await menuItem('Unpin').waitFor()
+  assert.equal(await menuItem('Pin').count(), 0)
+  await menuItem('Unpin').click()
   await page.getByRole('menu').waitFor({ state: 'hidden' })
   await pane.getByText('Inspect the build cache', { exact: true }).first().click()
   await page.getByText('Where is the cache growing?', { exact: true }).first().waitFor()
@@ -161,7 +166,7 @@ async function test() {
   // Group a local and remote chat, then dissolve the group, not the chats.
   const toggleGroups = async () => {
     await button('Filters').click()
-    await menuItem('Chat groups (Beta)').click()
+    await menuItem('Chat groups').click()
   }
   await toggleGroups()
   const local = pane.getByText('Map the plugin API', { exact: true }).first()
@@ -171,17 +176,36 @@ async function test() {
   const dialog = page.getByRole('dialog')
   await dialog.locator('input').fill('Review together')
   await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  const folder = pane.locator('.ha-folder').filter({ hasText: 'Review together' })
+  const heading = folder.locator('.ha-fold')
+  const move = async (source, target, fraction) => {
+    const start = await source.boundingBox(), end = await target.boundingBox()
+    await page.mouse.move(start.x + 12, start.y + start.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(end.x + 12, end.y + end.height * fraction, { steps: 12 })
+    await page.mouse.up()
+  }
+  await heading.waitFor()
+  await move(row, heading, .5)
+  await folder.getByText('Inspect the build cache', { exact: true }).waitFor()
+  assert.equal(await folder.locator('[data-group="ready"]').count(), 2)
+  await move(row, pane.locator('[data-lane="ready"] > .ha-group'), .5)
+  assert.equal(await folder.locator('[data-group="ready"]').count(), 1)
+  assert.equal((await titles())[0], 'Inspect the build cache')
+  await move(heading, ready.first(), .15)
+  assert.equal((await titles())[0], 'Map the plugin API')
+  assert.equal(await heading.getAttribute('aria-expanded'), 'true')
   await row.click({ button: 'right' })
   await menuItem('Add to group').hover()
   await menuItem('Review together').click()
-  const folder = pane.locator('.ha-folder').filter({ hasText: 'Review together' })
   await folder.getByText('Inspect the build cache', { exact: true }).waitFor()
-  assert.equal(await folder.locator('[data-group="ready"]').count(), 2)
+  assert.ok(await page.getByText('Where is the cache growing?', { exact: true }).first().isVisible())
   await button('Group actions: Review together').click()
   await menuItem('Ungroup chats').click()
   await folder.waitFor({ state: 'detached' })
   assert.equal(await dialog.count(), 0)
-  assert.deepEqual(await titles(), before)
+  assert.deepEqual(await titles(), ['Map the plugin API', 'Inspect the build cache',
+    ...before.filter(t => t !== 'Map the plugin API' && t !== 'Inspect the build cache')])
   await local.click()
   await pane.locator('[aria-current="true"]').getByText('Map the plugin API', { exact: true }).waitFor()
   await row.click()

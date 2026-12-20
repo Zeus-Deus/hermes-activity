@@ -5,6 +5,17 @@ import * as order from '../src/order.mjs'
 const work = (key, group = 'work') => ({ key, group })
 const rows = (...keys) => keys.map(k => work(k))
 
+test('new replies lead Ready without disturbing manual order, even after a restart', () => {
+  const ready = key => work(key, 'ready')
+  const saved = JSON.parse(JSON.stringify(['b', 'a', 'offline', 'settled', 'resumed']))
+  const items = [ready('new'), ready('a'), ready('b'), work('offline', 'stale'),
+    work('settled', 'past'), work('resumed')]
+  const next = order.alignWork(saved, items, 'ready')
+  assert.deepEqual(next, ['new','b','a','offline'])
+  assert.deepEqual(order.alignWork(next, [ready('a'), ready('offline'), ready('new'), ready('b')], 'ready'), next)
+  assert.deepEqual(order.alignWork([], items), ['resumed'])
+})
+
 test('updates, background work and a new arrival do not displace a worker', () => {
   const initial = order.alignWork([], rows('a', 'b'))
   const refresh = [{...work('b'), background: 1}, work('c'), work('a')]

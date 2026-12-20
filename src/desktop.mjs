@@ -1,9 +1,9 @@
 import * as SDK from '@hermes/plugin-sdk'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { createSync, reviewKeys, applyReview, syncOrder } from './sync.mjs'
-import { alignWork, moveWork, workDrag } from './order.mjs'
+import { alignWork, moveWork, workDrag, assignFolder, groupRows } from './order.mjs'
 import { merge, act, routeFor, sourceKey } from './queue.mjs'
-import { collect, openBot, agentName, device, matches, orderedAgents, pickerChoices, enterChoice, ownsDraft, hoverProvider } from './sources.mjs'
+import { collect, openBot, agentName, device, matches, orderedAgents, pickerChoices, enterChoice, ownsDraft, hoverProvider, pinTarget, renameChat } from './sources.mjs'
 
 const {
   host,
@@ -79,6 +79,20 @@ const style = `
 [data-hermes-activity] .ha-group {width:100%;display:flex;align-items:center;gap:.45rem;color:var(--muted);font:500 .8rem/1.3 var(--portal-font-signal,monospace);padding:1rem .7rem .55rem}
 [data-hermes-activity] .ha-group span {background:var(--portal-sidebar-card,var(--hover));font-size:.72rem;border-radius:.4rem;padding:.08rem .36rem}
 [data-hermes-activity] .ha-group svg {margin-left:auto}
+[data-hermes-activity] .ha-folder {border-radius:var(--control);margin-block:.3rem;--rail:color-mix(in srgb,var(--muted) 32%,transparent)}
+[data-hermes-activity] .ha-folder-head {position:relative;display:flex;align-items:center;border-radius:inherit}
+[data-hermes-activity] .ha-folder-head:hover {background:var(--hover)}
+[data-hermes-activity] .ha-fold {display:flex;align-items:center;gap:.45rem;min-width:0;width:100%;padding:.55rem .88rem .55rem .36rem;font-weight:550}
+[data-hermes-activity] .ha-fold svg {flex:none}
+[data-hermes-activity] .ha-fold svg:first-child {color:var(--muted)}
+[data-hermes-activity] .ha-fold svg:nth-child(2) {color:var(--folder)}
+[data-hermes-activity] .ha-fold span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[data-hermes-activity] .ha-fold small {margin-inline-start:auto;color:var(--muted);font-weight:400}
+[data-hermes-activity] .ha-folder-head:is(:hover,:focus-within) small {visibility:hidden}
+[data-hermes-activity] .ha-folder-head:is(:hover,:focus-within) .ha-action {opacity:1;pointer-events:auto}
+[data-hermes-activity] .ha-folder .ha-row {margin-inline-start:1.55rem}
+[data-hermes-activity] .ha-folder .ha-row::before {content:"";position:absolute;inset-inline-start:-.78rem;top:-.14rem;height:calc(50% + .14rem);width:.7rem;border-inline-start:1px solid var(--rail);border-bottom:1px solid var(--rail);border-end-start-radius:.5rem;pointer-events:none}
+[data-hermes-activity] .ha-folder .ha-row:not(:last-child) .ha-open::before {content:"";position:absolute;inset-inline-start:-.78rem;top:calc(50% - .5rem);bottom:0;border-inline-start:1px solid var(--rail);pointer-events:none}
 [data-hermes-activity] .ha-past {border-top:1px solid var(--line);padding:.25rem var(--portal-sidebar-gutter,1rem) .6rem}
 [data-hermes-activity] .ha-row {position:relative;display:flex;align-items:center;border-radius:var(--portal-sidebar-machine-radius,.65rem);margin-block:.12rem}
 [data-hermes-activity] [data-work] .ha-open {cursor:grab;user-select:none}
@@ -187,7 +201,104 @@ function ProviderLine({ row }) {
   }, [row.key, row.rev, row.model, row.pending, row.offline])
   return provider ? info('Globe', `Provider: ${provider}`) : null
 }
-function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy }) {
+function menuAction(label, glyph, onSelect, disabled = false) {
+  return h(SDK.ContextMenuItem, { onSelect, disabled },
+    h(Codicon, { name: glyph, size: '.875rem', 'aria-hidden': true }), label)
+}
+
+const folderIcons = ['FolderOpen', 'Monitor', 'Wrench', 'Star', 'GitBranch', 'MessageCode']
+const folderColors = [7, 1, 5, 9, 0, 3]
+function folderIcon(folder) {
+  return icon(folderIcons.includes(folder.glyph) ? folder.glyph : 'FolderOpen', 16)
+}
+function NameDialog({ row, folder, folders = [], onSave, onClose }) {
+  const { t } = useI18n(), copy = t.sidebar.row
+  const [value, setValue] = useState(folder ? folder.name : row.title)
+  const [glyph, setGlyph] = useState(folder?.glyph || folderIcons[0])
+  const [color, setColor] = useState(folder?.color ?? folderColors[folders.length % folderColors.length])
+  const heading = folder ? (folder.name ? 'Edit group' : 'New group') : copy.renameTitle
+  const [saving, setSaving] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const duplicate = folder && folders.some(f => f !== folder && f.name.toLowerCase() === value.trim().toLowerCase())
+  const disabled = saving || !value.trim() || duplicate || (!folder && value.trim() === row.title)
+  async function submit() {
+    if (disabled) return
+    setSaving(true)
+    try {
+      await onSave(folder ? { ...folder, name: value.trim(), glyph, color } : value)
+      onClose()
+    } catch {
+      setFailed(true)
+      setSaving(false)
+    }
+  }
+  return h(SDK.Dialog, { open: true, onOpenChange: open => { if (!open && !saving) onClose() } },
+    h(SDK.DialogContent, { className: 'max-w-md' },
+      h(SDK.DialogHeader, null, h(SDK.DialogTitle, null, heading),
+        h(SDK.DialogDescription, null, folder ? 'Group chats on this device without changing their status.' :
+          `${agentName(row.agent)} · ${device(row.agent)}`)),
+      h(Input, { autoFocus: true, 'aria-label': heading, value, disabled: saving, maxLength: folder ? 50 : undefined,
+        placeholder: folder ? 'Group name' : copy.untitledPlaceholder,
+        onFocus: e => e.target.select(), onChange: e => setValue(e.target.value),
+        onKeyDown: e => {
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); submit() }
+        } }),
+      folder && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '.3rem' } },
+        folderIcons.map(name => h(Button, { key: name, variant: glyph === name ? 'secondary' : 'ghost',
+          size: 'icon', 'aria-label': name, 'aria-pressed': glyph === name, onClick: () => setGlyph(name),
+          title: name, style: { color: SDK.PROFILE_SWATCHES[color],
+            outline: glyph === name ? '1px solid currentColor' : undefined } }, icon(name, 19)))),
+      folder && h('div', { style: { display: 'flex', gap: '.3rem' } },
+        folderColors.map((n, i) => h(Button, { key: n, size: 'icon', variant: 'ghost',
+          'aria-label': ['Blue', 'Orange', 'Mint', 'Purple', 'Red', 'Lime'][i],
+          'aria-pressed': n === color, onClick: () => setColor(n) },
+          h('span', { style: { background: SDK.PROFILE_SWATCHES[n], width: '1.1rem', height: '1.1rem',
+            borderRadius: '50%', outline: color === n ? '1px solid currentColor' : 'none', outlineOffset: 3 } })))),
+      duplicate && h('div', { role: 'alert' }, 'A group with this name already exists.'),
+      failed && h('div', { role: 'alert' }, copy.renameFailed),
+      h(SDK.DialogFooter, null,
+        h(Button, { variant: 'ghost', disabled: saving, onClick: onClose }, t.common.cancel),
+        h(Button, { disabled, onClick: submit }, t.common.save))))
+}
+
+function folderMenu(folder, folders, onGroup) {
+  return h(SDK.ContextMenuSub, null,
+    h(SDK.ContextMenuSubTrigger, null, icon('FolderOpen', 15), folder ? 'Move to group' : 'Add to group'),
+    h(SDK.ContextMenuSubContent, { style: { maxHeight: '65vh', overflowY: 'auto', maxWidth: '18rem' } },
+      ...folders.filter(f => f !== folder).map(f => h(SDK.ContextMenuItem, {
+        key: f.name, onSelect: () => onGroup(f.name),
+      }, h('span', { style: { color: SDK.PROFILE_SWATCHES[f.color] } }, folderIcon(f)), f.name)),
+      menuAction('New group…', 'add', () => onGroup()),
+      folder && menuAction('Remove from group', 'remove', () => onGroup(null))))
+}
+
+function Folder({ folder, status, members, tint, search, update, edit, renderRow, isCurrent }) {
+  const closed = folder.closed.includes(status)
+  const collapsed = closed && !search
+  const toggle = () => update({ ...folder, closed: closed
+    ? folder.closed.filter(g => g !== status) : [...folder.closed, status] })
+  const color = SDK.PROFILE_SWATCHES[folder.color] || 'var(--brand)'
+  const actions = (Item) => [
+    h(Item, { key: 'edit', onSelect: edit }, 'Edit group…'),
+    h(Item, { key: 'remove', onSelect: () => update(null) }, 'Ungroup chats'),
+  ]
+  return h('section', { className: 'ha-folder', style: { '--folder': color,
+    background: tint ? SDK.profileColorSoft(color, 9) : undefined } },
+    h('div', { className: 'ha-folder-head' },
+      h(SDK.ContextMenu, null,
+        h(SDK.ContextMenuTrigger, { asChild: true },
+          h('button', { className: 'ha-fold', 'aria-expanded': !collapsed, disabled: search, onClick: toggle },
+            icon(collapsed ? 'ChevronRight' : 'ChevronDown', 13), folderIcon(folder),
+            h('span', null, folder.name), h('small', null, members.length))),
+        h(SDK.ContextMenuContent, null, actions(SDK.ContextMenuItem))),
+      h(DropdownMenu, null,
+        h(DropdownMenuTrigger, { asChild: true },
+          h('button', { className: 'ha-action', 'aria-label': `Group actions: ${folder.name}` }, icon('MoreHorizontal'))),
+        h(DropdownMenuContent, { align: 'end' }, actions(DropdownMenuItem)))),
+    (collapsed ? members.filter(isCurrent) : members).map(r => renderRow(r, folder)))
+}
+
+function Row({ r, active, drag, onOpen, onAction, onRename, onPin, onRead, branch, project, simple, copy, organize }) {
   const name = agentName(r.agent),
     machine = device(r.agent),
     title = r.bot ? name : r.title
@@ -205,7 +316,7 @@ function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy 
   if (r.group === 'stale') status = r.offline ? 'Offline' : 'Unknown'
   const open = h(
     'button',
-    { className: 'ha-open', onClick: onOpen, disabled: r.offline || r.pending, ...drag },
+    { className: 'ha-open', onClick: () => onOpen(), disabled: r.offline || r.pending, ...drag },
     avatar(r.agent, r),
     h(
       'span',
@@ -241,7 +352,7 @@ function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy 
         ),
     ),
   )
-  return h(
+  const row = h(
     'div',
     { className: 'ha-row', 'aria-current': active, 'data-group': r.group, 'data-work': drag ? r.key : undefined },
     h(
@@ -288,6 +399,23 @@ function Row({ r, active, drag, onOpen, onAction, branch, project, simple, copy 
         icon(r.group === 'past' ? 'ArchiveOff' : r.group === 'ready' ? 'CheckCircle2' : 'Plus', 17),
       ),
   )
+  if (r.pending) return row
+  return h(SDK.ContextMenu, null,
+    h(SDK.ContextMenuTrigger, { asChild: true }, row),
+    h(SDK.ContextMenuContent, null,
+      !r.bot && menuAction(copy.openInNewTab, 'add', () => onOpen('tab'), r.offline),
+      !r.bot && menuAction(copy.rename, 'edit', onRename, r.offline),
+      // The public SDK exposes a pin setter, not the current pin state.
+      ...[true, false].map(pin => h(SDK.ContextMenuItem, {
+        key: String(pin), disabled: r.offline || r.ambiguous || !host.sessions?.pin,
+        onSelect: () => onPin(pin),
+      }, h(Codicon, { name: pin ? 'pin' : 'pinned', size: '.875rem' }), pin ? copy.pin : copy.unpin)),
+      r.fresh && !r.offline && menuAction(copy.markRead, 'mail-read', onRead),
+      h(SDK.CopyButton, { appearance: 'context-menu-item', label: copy.copyId,
+        text: r.resolved_id || r.id, errorMessage: copy.copyIdFailed, iconClassName: 'size-3.5 text-current' }),
+      organize,
+      action && !r.offline && h(SDK.ContextMenuSeparator),
+      action && !r.offline && menuAction(action, r.group === 'ready' ? 'check' : 'add', onAction)))
 }
 
 function picker(kind, options, choose) {
@@ -319,7 +447,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.2.3',
+  version: '0.3.0',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -341,14 +469,21 @@ export default {
     })
     const storage = ctx.storage
     const ledger = storage.get('reviews-v1', {}) || {}
-    const savedOrder = storage.get('work-order-v1', [])
-    let workOrder = Array.isArray(savedOrder) ? savedOrder : []
-    function storeOrder(next) {
-      if (next.length === workOrder.length && next.every((k, i) => k === workOrder[i])) return
-      workOrder = next
-      storage.set('work-order-v1', next)
+    const orders = {}
+    for (const group of ['work', 'ready']) {
+      const saved = storage.get(`${group}-order-v1`, [])
+      orders[group] = Array.isArray(saved) ? saved : []
+    }
+    function storeOrder(group, next) {
+      const previous = orders[group]
+      if (next.length === previous.length && next.every((k, i) => k === previous[i])) return
+      orders[group] = next
+      storage.set(`${group}-order-v1`, next)
     }
     const prefs = storage.get('display', {}) || {}
+    const savedFolders = storage.get('groups-v1', [])
+    let folders = Array.isArray(savedFolders) ? savedFolders.filter(f =>
+      typeof f?.name === 'string' && Array.isArray(f.keys) && Array.isArray(f.closed)) : []
     const key = [id, 'fleet']
     let pages = [],
       disposed = false,
@@ -467,6 +602,38 @@ export default {
         busy = useValue(host.state.busyBySession)
       const [roster, setRoster] = useState(null)
       const [draft, setDraft] = useState(null)
+      const [renaming, setRenaming] = useState(null)
+      const [editing, editFolder] = useState(null)
+      function saveFolders(next) {
+        folders = next
+        if (storage.set('groups-v1', folders) === false) tell('Could not save chat groups on this device.')
+        refresh()
+      }
+      function replaceFolder(folder, next) {
+        saveFolders(folders.map(f => f === folder ? next : f).filter(Boolean))
+      }
+      function organize(row, name) {
+        if (name === undefined) editFolder({ name: '', keys: [row.key], closed: [] })
+        else saveFolders(assignFolder(folders, row.key, name))
+      }
+      function saveFolder(next) {
+        if (editing.name) replaceFolder(editing, next)
+        else saveFolders([...assignFolder(folders, next.keys[0], null), next])
+      }
+      function pinRow(row, pinned) {
+        const target = pinTarget(row, rows)
+        if (!target) return tell('Cannot confirm a unique chat for this pin.')
+        host.sessions.pin(target, pinned)
+      }
+      async function rename(value) {
+        await renameChat(host, renaming, rows, value, () => !disposed && rows.some(r =>
+          r.key === renaming.key && r.title === renaming.title && !r.offline && !r.bot &&
+          (r.resolved_id || r.id) === (renaming.resolved_id || renaming.id)))
+        if (disposed) return
+        await result.refetch()
+        if (!rows.some(r => r.key === renaming.key && r.title === value.trim())) throw new Error(copy.renameFailed)
+        host.notify({ kind: 'success', message: copy.renamed })
+      }
       const input = useRef(null)
       useEffect(() => {
         if (draft && !ownsDraft(draft, owner, selected, runtime)) setDraft(null)
@@ -535,11 +702,11 @@ export default {
         owner?.connectionId === r.agent.connectionId &&
         owner?.profile === r.agent.profile &&
         selected === (r.resolved_id || r.id)
-      const drag = useMemo(() => workDrag((key, target, after) => {
-        const next = moveWork(workOrder, key, target, after)
-        if (next === workOrder) return
-        storeOrder(next)
-        if (sync.info().route) {
+      const drag = useMemo(() => workDrag((key, target, after, group) => {
+        const next = moveWork(orders[group], key, target, after, prefs.groups ? folders : [])
+        if (next === orders[group]) return
+        storeOrder(group, next)
+        if (group === 'work' && sync.info().route) {
           const ranks = [...new Set(next.map(k => identities.get(k)?.worker).filter(Boolean))]
           if (ranks.length > 1 && ranks.length <= 128) {
             sync.write('order', ranks)
@@ -557,22 +724,29 @@ export default {
           if (!r.offline && focusedBusy && isCurrent(r) && r.group !== 'need') r.group = 'work'
           return r
         })
-      const aligned = alignWork(workOrder, classified)
+      const aligned = alignWork(orders.work, classified)
+      const readyKeys = alignWork(orders.ready, classified, 'ready')
       const incoming = sync.orderOp()
       const useIncoming = incoming && incoming !== applied && aligned.length && classified.every(r =>
         r.group !== 'work' || r.pending || !r.agent.installId || identities.get(r.key)?.rev === r.rev)
       const orderedKeys = useIncoming ? syncOrder(aligned, identities, sync.read('order')) : aligned
       useEffect(() => {
-        if (current.length) storeOrder(orderedKeys)
+        if (current.length) {
+          storeOrder('work', orderedKeys)
+          storeOrder('ready', readyKeys)
+        }
         if (useIncoming) rememberOrder(incoming)
       }, [current, revision, owner, focusedBusy, selected])
+      const activeFolders = prefs.groups ? folders : []
+      const folderNames = new Map()
+      for (const f of activeFolders) for (const key of f.keys) folderNames.set(key, f.name)
       const visible = classified.filter((r) => {
           return (
             (!machine || machine === r.agent.connectionId) &&
             (!status || r.group === status) &&
             (!prefs.hideBots || !r.bot) &&
             (r.group !== 'history' || text.trim()) &&
-            matches(text, r.title, agentName(r.agent), device(r.agent), r.branch, r.project, r.model)
+            matches(text, r.title, agentName(r.agent), device(r.agent), r.branch, r.project, r.model, folderNames.get(r.key))
           )
         })
       const unread = visible.filter((r) => r.fresh && r.group === 'ready' && !r.offline)
@@ -606,7 +780,7 @@ export default {
           fold({ ...closed, ready: false })
         }
       }
-      async function open(a, r, bot = false) {
+      async function open(a, r, bot = false, intent) {
         const token = ++generation,
           valid = () => !disposed && token === generation
         setDraft(null)
@@ -616,6 +790,7 @@ export default {
           if (bot || r?.bot) await openBot(host, a, r?.id, valid)
           else if (r)
             await host.openSession(r.resolved_id || r.id, {
+              intent,
               profile: a.profile,
               route: routeFor(a),
               keepAllProfilesScope: true,
@@ -658,8 +833,9 @@ export default {
       }
       const section = (g) => {
         const rows = visible.filter((r) => r.group === g)
-        if (g === 'work') {
-          const ranks = new Map(orderedKeys.map((k, i) => [k, i]))
+        const order = g === 'work' ? orderedKeys : g === 'ready' ? readyKeys : null
+        if (order) {
+          const ranks = new Map(order.map((k, i) => [k, i]))
           rows.sort((a, b) => ranks.get(a.key) - ranks.get(b.key))
         }
         if (!rows.length && (g !== 'past' || text || status)) return null
@@ -677,27 +853,25 @@ export default {
           icon(collapsed ? 'ChevronRight' : 'ChevronDown', 14),
         )
         if (g === 'past' && collapsed) return h('div', { className: 'ha-past' }, header)
+        const renderRow = (r, folder) => h(Row, {
+          key: r.key, r, active: isCurrent(r), drag: order ? drag.events : undefined,
+          copy, project: prefs.projects !== false, branch: prefs.branch, simple: prefs.simple,
+          onOpen: intent => open(r.agent, r, false, intent),
+          onRename: () => setRenaming(r),
+          onPin: pinned => pinRow(r, pinned),
+          onRead: () => markRead([r]),
+          onAction: () => decide(r),
+          organize: prefs.groups && folderMenu(folder, folders, name => organize(r, name)),
+        })
         return h(
           'section',
           { key: g },
           header,
-          !collapsed &&
-            rows
-              .slice(0, limit)
-              .map((r) =>
-                h(Row, {
-                  key: r.key,
-                  r,
-                  active: isCurrent(r),
-                  drag: g === 'work' ? drag.events : undefined,
-                  copy,
-                  project: prefs.projects !== false,
-                  branch: prefs.branch,
-                  simple: prefs.simple,
-                  onOpen: () => open(r.agent, r),
-                  onAction: () => decide(r),
-                }),
-              ),
+          !collapsed && groupRows(rows.slice(0, limit), activeFolders).map(({ folder, rows: members }) =>
+            folder ? h(Folder, { key: `folder:${folder.name}`, folder, status: g, members, renderRow,
+              tint: prefs.tint, search: !!text.trim(), isCurrent, edit: () => editFolder(folder),
+              update: next => replaceFolder(folder, next),
+            }) : renderRow(members[0])),
           !collapsed &&
             rows.length > limit &&
             h('button', { className: 'ha-link', onClick: () => more(limit + 40) }, 'Show more'),
@@ -753,6 +927,8 @@ export default {
           item('Show projects', () => change('projects'), prefs.projects !== false),
           item('Show branch', () => change('branch'), prefs.branch),
           item('Simple labels', () => change('simple'), prefs.simple),
+          item('Chat groups (Beta)', () => change('groups'), prefs.groups),
+          prefs.groups && item('Group color background', () => change('tint'), prefs.tint),
           h(DropdownMenuSeparator),
           h(DropdownMenuItem, {
             onSelect: () => { view(''); askOff(false); showSync(true) },
@@ -871,6 +1047,8 @@ export default {
           },
         },
         h('style', null, style),
+        renaming && h(NameDialog, { row: renaming, onSave: rename, onClose: () => setRenaming(null) }),
+        editing && h(NameDialog, { folder: editing, folders, onSave: saveFolder, onClose: () => editFolder(null) }),
         h(
           'div',
           { className: 'ha-head' },

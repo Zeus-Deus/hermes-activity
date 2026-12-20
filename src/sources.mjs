@@ -39,6 +39,49 @@ export function ownsDraft(agent, owner, stored, runtime) {
 const array = (value) => (Array.isArray(value) ? value : [])
 const clean = (value) => (typeof value === 'string' ? value.trim() : '')
 const target = (a) => a.targetProfile || a.profile
+
+function currentChat(row, rows) {
+  return rows.find(r => r.key === row.key && r.id === row.id &&
+    (r.resolved_id || r.id) === (row.resolved_id || row.id) &&
+    !r.offline && !r.pending && r.agent.installId === row.agent.installId)
+}
+
+// Native pins are global, not route-qualified. Never let the SDK's first
+// matching alias pick between two owners of the same stored ID.
+export function pinTarget(row, rows) {
+  const current = currentChat(row, rows)
+  if (!current) return null
+  const aliases = r => [r.id, r.resolved_id, r._lineage_root_id].filter(Boolean)
+  const ids = new Set(aliases(current))
+  if (rows.some(r => r.key !== row.key && aliases(r).some(id => ids.has(id)))) return null
+  return current._lineage_root_id || current.id
+}
+
+export async function renameChat(host, row, rows, value, valid = () => true) {
+  const current = currentChat(row, rows)
+  const title = value.trim()
+  if (!title || !current || current.bot || current.title !== row.title) throw new Error('Chat changed')
+  const route = routeFor(current.agent)
+  const session_id = current.resolved_id || current.id
+  // The canonical client can only fence a rename after hydration. Let
+  // Desktop acquire that revision; never attach a second subscription here.
+  const focused = () => {
+    const owner = host.state.focusedSessionOwner.get()
+    return owner?.connectionId === route.connectionId && owner.profile === route.profile &&
+      host.state.focusedStoredSessionId.get() === session_id
+  }
+  if (!focused()) {
+    await host.openSession(session_id, {
+      route, profile: route.profile, intent: 'tab', keepAllProfilesScope: true,
+      awaitHydration: true, expectHistory: current.message_count > 0,
+    })
+  }
+  if (!focused() || !valid()) throw new Error('Chat changed')
+  return host.requestProfile(route, 'session.title', {
+    profile: route.targetProfile, session_id, title,
+  }, 12000, { spawnPriority: 'foreground' })
+}
+
 const botFor = (list, a) => array(list?.profiles).find((p) => p.name === target(a))?.canonical_session
 
 async function registry(host, agent, foreground = false) {

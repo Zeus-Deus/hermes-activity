@@ -265,6 +265,24 @@ function NameDialog({ row, folder, folders = [], onSave, onClose }) {
         h(Button, { disabled, onClick: submit }, t.common.save))))
 }
 
+// Headings only exist for groups with a listed chat. List every saved group
+// here so one whose chats are filtered out, settled or gone can be removed.
+function GroupsDialog({ folders, onRemove, onClose }) {
+  const { t } = useI18n()
+  return h(SDK.Dialog, { open: true, onOpenChange: open => { if (!open) onClose() } },
+    h(SDK.DialogContent, { className: 'max-w-md' },
+      h(SDK.DialogHeader, null, h(SDK.DialogTitle, null, 'Manage groups'),
+        h(SDK.DialogDescription, null, 'Removing a group keeps its chats.')),
+      h('div', { style: { maxHeight: '50vh', overflowY: 'auto' } },
+        !folders.length && 'No groups.',
+        folders.map(f => h('div', { key: f.name, style: { display: 'flex', alignItems: 'center', gap: '.6rem' } },
+          h('span', { style: { color: SDK.PROFILE_SWATCHES[f.color], flex: 'none' } }, folderIcon(f)),
+          h('span', { style: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' } }, f.name),
+          h(Button, { size: 'icon', variant: 'ghost', 'aria-label': `Remove group: ${f.name}`, title: 'Remove group',
+            onClick: () => onRemove(f) }, h(Codicon, { name: 'trash', size: '1rem', 'aria-hidden': true }))))),
+      h(SDK.DialogFooter, null, h(Button, { variant: 'ghost', onClick: onClose }, t.common.done || 'Done'))))
+}
+
 function folderMenu(folder, folders, onGroup) {
   return h(SDK.ContextMenuSub, null,
     h(SDK.ContextMenuSubTrigger, null, icon('FolderOpen', 15), folder ? 'Move to group' : 'Add to group'),
@@ -284,7 +302,7 @@ function Folder({ folder, status, members, tint, search, update, edit, renderRow
   const color = SDK.PROFILE_SWATCHES[folder.color] || 'var(--brand)'
   const actions = (Item) => [
     h(Item, { key: 'edit', onSelect: edit }, 'Edit group…'),
-    h(Item, { key: 'remove', onSelect: () => update(null) }, 'Ungroup chats'),
+    h(Item, { key: 'remove', onSelect: () => update(null) }, 'Remove group'),
   ]
   return h('section', { className: 'ha-folder', 'data-folder': drag ? folder.name : undefined, style: { '--folder': color,
     background: tint ? SDK.profileColorSoft(color, 9) : undefined } },
@@ -612,6 +630,7 @@ export default {
       const [draft, setDraft] = useState(null)
       const [renaming, setRenaming] = useState(null)
       const [editing, editFolder] = useState(null)
+      const [managing, manageGroups] = useState(false)
       function saveFolders(next) {
         folders = next
         if (storage.set('groups-v1', folders) === false) tell('Could not save chat groups on this device.')
@@ -945,6 +964,7 @@ export default {
           item('Simple labels', () => change('simple'), prefs.simple),
           item('Chat groups', () => change('groups'), prefs.groups),
           prefs.groups && item('Group color background', () => change('tint'), prefs.tint),
+          prefs.groups && folders.length > 0 && item('Manage groups…', () => manageGroups(true)),
           h(DropdownMenuSeparator),
           h(DropdownMenuItem, {
             onSelect: () => { view(''); askOff(false); showSync(true) },
@@ -1065,6 +1085,7 @@ export default {
         h('style', null, style),
         renaming && h(NameDialog, { row: renaming, onSave: rename, onClose: () => setRenaming(null) }),
         editing && h(NameDialog, { folder: editing, folders, onSave: saveFolder, onClose: () => editFolder(null) }),
+        managing && h(GroupsDialog, { folders, onRemove: f => replaceFolder(f, null), onClose: () => manageGroups(false) }),
         h(
           'div',
           { className: 'ha-head' },

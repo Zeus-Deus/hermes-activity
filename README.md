@@ -15,7 +15,7 @@ In **Hermes Market → Plugins → Install from Git**, enter `https://github.com
 **One-line install** (alternative to Install from Git; POSIX shell and Python 3, standard Desktop home). Downloads just the reviewed `plugin.js`, verifies its SHA-256 before writing and refuses to replace an existing installation. No shell script is piped into an interpreter.
 
 ```sh
-python3 -c 'import hashlib,pathlib,sys,urllib.request; p=pathlib.Path.home()/".hermes/desktop-plugins/hermes-activity"; b=urllib.request.urlopen("https://raw.githubusercontent.com/Zeus-Deus/hermes-activity/main/plugin.js",timeout=30).read(); hashlib.sha256(b).hexdigest()=="4da3970fe0bd286468137c94f0a4013677d318e372921929ff3f369f740c5fbf" or sys.exit("Checksum mismatch: check the latest README"); p.mkdir(parents=True); (p/"plugin.js").write_bytes(b)'
+python3 -c 'import hashlib,pathlib,sys,urllib.request; p=pathlib.Path.home()/".hermes/desktop-plugins/hermes-activity"; b=urllib.request.urlopen("https://raw.githubusercontent.com/Zeus-Deus/hermes-activity/main/plugin.js",timeout=30).read(); hashlib.sha256(b).hexdigest()=="719790e9c956081ec962329cf8f9ca39725dc061fdd1b9921e0b4169eaf960b9" or sys.exit("Checksum mismatch: check the latest README"); p.mkdir(parents=True); (p/"plugin.js").write_bytes(b)'
 ```
 
 Open the command palette with **Ctrl+K** (⌘K on macOS) and choose **Show Hermes Activity**. If it isn't listed yet, run **Reload desktop plugins** or restart Desktop. Check the toggle in Hermes Market if you previously disabled the plugin. For a custom Desktop home, use the app installer instead.

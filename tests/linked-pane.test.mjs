@@ -36,7 +36,7 @@ async function pane(t, chats = sessions) {
     },
   }
   const SDK = {
-    host, icons: {}, PROFILE_SWATCHES: [], useValue() {},
+    host, icons: { Link: 'link' }, PROFILE_SWATCHES: [], useValue() {},
     useI18n: () => ({ t: { common: { save: 'Save' }, sidebar: { row: { rename: 'Rename', pin: 'Pin', statusNeedsInput: 'Needs input' } } } }),
     queryClient: {
       prefetchQuery(query) { pending = query.queryFn({ signal: new AbortController().signal }) },
@@ -94,7 +94,7 @@ test('a passive subscription groups existing chats in their lanes, independently
   assert.deepEqual(roles(work), ['parent', 'child', 'child'])
   assert.equal(find(tree, n => n['data-group']).length, sessions.length)
   assert.equal(find(tree, n => n['data-work']).length, 1)
-  assert.equal(find(work, n => n.name === 'link').length, 1)
+  assert.equal(find(work, n => n.type === 'link' || n.name === 'link').length, 1)
   assert.equal(find(work, n => n === 'Rename' || n === 'Pin').length, 6)
   button(work).onClick()
   const folded = ui.show(links)
@@ -110,6 +110,21 @@ test('a passive subscription groups existing chats in their lanes, independently
     assert.ok(!('initialData' in query) && !('placeholderData' in query))
     assert.deepEqual(query.queryFn(), [])
   }
+})
+
+test('linked groups use the regular folder header and tree for every chat, without a section label', async t => {
+  const ui = await pane(t)
+  const [, work] = linked(ui.show(links))
+  assert.equal(work.className, 'ha-folder')
+  const [head, ...rows] = work.children
+  assert.equal(head.className, 'ha-folder-head')
+  assert.equal(find(head, n => n.className === 'ha-fold').length, 1)
+  assert.equal(find(head, n => n.type === 'span')[0].children[0], 'plan')
+  assert.equal(find(head, n => n.type === 'small')[0].children[0], 3)
+  assert.equal(find(head, n => n.className === 'ha-action' || n.onPointerDown).length, 0)
+  assert.equal(rows.length, 3)
+  for (const row of rows) assert.equal(find(row, n => n.className === 'ha-row').length, 1)
+  assert.deepEqual(roles(work), ['parent', 'child', 'child'])
 })
 
 test('links suppress pointer, keyboard and folder moves even when the original handler survives', async t => {
@@ -157,7 +172,7 @@ test('a saved folder returns unchanged after unlinking; a status filter never im
   action(ui.show(), 'New group…')()
   find(ui.show(), n => n['aria-label'] === 'New group')[0].onChange({ target: { value: 'Notes' } })
   await find(ui.show(), n => n.onClick && n.children.includes('Save'))[0].onClick()
-  const manual = tree => find(tree, n => n.className === 'ha-folder')
+  const manual = tree => find(tree, n => n.className === 'ha-folder' && n['data-linked-group'] === undefined)
   assert.equal(manual(ui.show()).length, 1)
   const saved = structuredClone(ui.writes)
   assert.equal(manual(ui.show(links)).length, 0)

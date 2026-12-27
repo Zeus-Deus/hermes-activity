@@ -972,17 +972,11 @@ const style = `
 [data-hermes-activity] .ha-fold svg:nth-child(2) {color:var(--folder)}
 [data-hermes-activity] .ha-fold span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 [data-hermes-activity] .ha-fold small {margin-inline-start:auto;color:var(--muted);font-weight:400}
-[data-hermes-activity] .ha-folder-head:is(:hover,:focus-within) small {visibility:hidden}
+[data-hermes-activity] .ha-folder-head:has(.ha-action):is(:hover,:focus-within) small {visibility:hidden}
 [data-hermes-activity] .ha-folder-head:is(:hover,:focus-within) .ha-action {opacity:1;pointer-events:auto}
 [data-hermes-activity] .ha-folder .ha-row {margin-inline-start:1.55rem}
 [data-hermes-activity] .ha-folder .ha-row::before {content:"";position:absolute;inset-inline-start:-.78rem;top:-.14rem;height:calc(50% + .14rem);width:.7rem;border-inline-start:1px solid var(--rail);border-bottom:1px solid var(--rail);border-end-start-radius:.5rem;pointer-events:none}
 [data-hermes-activity] .ha-folder .ha-row:not(:last-child) .ha-open::before {content:"";position:absolute;inset-inline-start:-.78rem;top:calc(50% - .5rem);bottom:0;border-inline-start:1px solid var(--rail);pointer-events:none}
-[data-hermes-activity] [data-linked-group] {display:flow-root;padding-block:.15rem}
-[data-hermes-activity] [data-linked-group] .ha-fold {color:var(--brand);border-radius:var(--control)}
-[data-hermes-activity] [data-linked-group] .ha-fold:hover {background:var(--hover)}
-[data-hermes-activity] [data-linked-group] .ha-fold:disabled {opacity:1}
-[data-hermes-activity] [data-linked-role=child] {margin-inline-start:1.55rem}
-[data-hermes-activity] [data-linked-role=child]::before {content:"";position:absolute;inset-inline-start:-.65rem;inset-block:-.07rem;border-inline-start:2px solid color-mix(in srgb,var(--brand) 35%,transparent)}
 [data-hermes-activity] .ha-past {border-top:1px solid var(--line);padding:.25rem var(--portal-sidebar-gutter,1rem) .6rem}
 [data-hermes-activity] .ha-row {position:relative;display:flex;align-items:center;border-radius:var(--portal-sidebar-machine-radius,.65rem);margin-block:.12rem}
 [data-hermes-activity] :is([data-lane],[data-folder]) {position:relative}
@@ -1184,45 +1178,38 @@ function folderMenu(folder, folders, onGroup) {
       folder && menuAction('Remove from group', 'remove', () => onGroup(null))))
 }
 
-function Folder({ folder, status, members, tint, search, update, edit, renderRow, isCurrent, drag }) {
-  const closed = folder.closed.includes(status)
-  const collapsed = closed && !search
-  const toggle = () => update({ ...folder, closed: closed
+function Folder({ folder, coordinator, status, members, tint, search, update, edit, renderRow, isCurrent, drag }) {
+  // Both kinds use the same tree. Only manual folders own editable membership.
+  const [folded, setFolded] = useState(false)
+  const closed = coordinator ? folded : folder.closed.includes(status)
+  const expanded = search || (!!coordinator && status === 'need')
+  const collapsed = closed && !expanded
+  const toggle = () => coordinator ? setFolded(!folded) : update({ ...folder, closed: closed
     ? folder.closed.filter(g => g !== status) : [...folder.closed, status] })
-  const color = SDK.PROFILE_SWATCHES[folder.color] || 'var(--brand)'
+  const color = SDK.PROFILE_SWATCHES[folder?.color ?? folderColors[0]] || 'var(--brand)'
+  const name = coordinator ? (coordinator.bot ? agentName(coordinator.agent) : coordinator.title) : folder.name
+  const label = coordinator ? `Linked Work · ${name}` : undefined
+  const heading = h('button', { className: 'ha-fold', 'aria-expanded': !collapsed, disabled: expanded,
+    title: label, onClick: toggle, ...drag },
+    icon(collapsed ? 'ChevronRight' : 'ChevronDown', 13), coordinator ? icon('Link') : folderIcon(folder),
+    h('span', null, name), h('small', null, members.length))
   const actions = (Item) => [
     h(Item, { key: 'edit', onSelect: edit }, 'Edit group…'),
     h(Item, { key: 'remove', onSelect: () => update(null) }, 'Remove group'),
   ]
-  return h('section', { className: 'ha-folder', 'data-folder': drag ? folder.name : undefined, style: { '--folder': color,
+  return h('section', { className: 'ha-folder', 'data-folder': drag ? folder.name : undefined,
+    'data-linked-group': coordinator ? '' : undefined, 'aria-label': label, style: { '--folder': color,
     background: tint ? SDK.profileColorSoft(color, 9) : undefined } },
     h('div', { className: 'ha-folder-head' },
-      h(SDK.ContextMenu, null,
-        h(SDK.ContextMenuTrigger, { asChild: true },
-          h('button', { className: 'ha-fold', 'aria-expanded': !collapsed, disabled: search, onClick: toggle, ...drag },
-            icon(collapsed ? 'ChevronRight' : 'ChevronDown', 13), folderIcon(folder),
-            h('span', null, folder.name), h('small', null, members.length))),
+      coordinator ? heading : h(SDK.ContextMenu, null,
+        h(SDK.ContextMenuTrigger, { asChild: true }, heading),
         h(SDK.ContextMenuContent, null, actions(SDK.ContextMenuItem))),
-      h(DropdownMenu, null,
+      !coordinator && h(DropdownMenu, null,
         h(DropdownMenuTrigger, { asChild: true },
           h('button', { className: 'ha-action', 'aria-label': `Group actions: ${folder.name}` }, icon('MoreHorizontal'))),
         h(DropdownMenuContent, { align: 'end' }, actions(DropdownMenuItem)))),
-    (collapsed ? members.filter(isCurrent) : members).map(r => renderRow(r, folder)))
-}
-
-function LinkedGroup({ coordinator, members, search, renderRow, isCurrent }) {
-  const [closed, toggle] = useState(false)
-  const expanded = search || members[0].group === 'need'
-  const collapsed = closed && !expanded
-  const title = `Linked Work · ${coordinator.bot ? agentName(coordinator.agent) : coordinator.title}`
-  return h('section', { 'data-linked-group': '', 'aria-label': title },
-    h('button', { className: 'ha-fold', 'aria-expanded': !collapsed, disabled: expanded, title,
-      onClick: () => toggle(v => !v) },
-      icon(collapsed ? 'ChevronRight' : 'ChevronDown', 13),
-      h(Codicon, { name: 'link', size: '1rem', 'aria-hidden': true }),
-      h('span', null, title), h('small', null, members.length)),
     (collapsed ? members.filter(isCurrent) : members).map(r =>
-      renderRow(r, undefined, coordinator.key === r.key ? 'parent' : 'child')))
+      renderRow(r, folder, coordinator && (coordinator.key === r.key ? 'parent' : 'child'))))
 }
 
 function Row({ r, active, drag, linkedRole, onOpen, onAction, onRename, onPin, onRead, branch, project, simple, copy, organize }) {
@@ -1372,7 +1359,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.4.0',
+  version: '0.4.1',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -1824,11 +1811,11 @@ export default {
           { key: g, 'data-lane': order ? g : undefined },
           header,
           !collapsed && groupRows(page, activeFolders, linked).map(({ folder, coordinator, rows: members }) =>
-            coordinator ? h(LinkedGroup, { key: `linked:${coordinator.key}`, coordinator, members, renderRow,
-              search: !!text.trim(), isCurrent }) :
-            folder ? h(Folder, { key: `folder:${folder.name}`, folder, status: g, members, renderRow,
-              drag: order ? drag.events : undefined,
-              tint: prefs.tint, search: !!text.trim(), isCurrent, edit: () => editFolder(folder),
+            coordinator || folder ? h(Folder, {
+              key: coordinator ? `linked:${coordinator.key}` : `folder:${folder.name}`,
+              coordinator, folder, status: g, members, renderRow,
+              drag: order && !coordinator ? drag.events : undefined,
+              tint: prefs.groups && prefs.tint, search: !!text.trim(), isCurrent, edit: () => editFolder(folder),
               update: next => replaceFolder(folder, next),
             }) : renderRow(members[0])),
           !collapsed &&

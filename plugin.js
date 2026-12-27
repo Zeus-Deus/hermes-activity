@@ -1191,7 +1191,8 @@ function Folder({ folder, coordinator, status, members, tint, search, update, ed
   const label = coordinator ? `Linked Work · ${name}` : undefined
   const heading = h('button', { className: 'ha-fold', 'aria-expanded': !collapsed, disabled: expanded,
     title: label, onClick: toggle, ...drag },
-    icon(collapsed ? 'ChevronRight' : 'ChevronDown', 13), coordinator ? icon('Link') : folderIcon(folder),
+    icon(collapsed ? 'ChevronRight' : 'ChevronDown', 13),
+    coordinator ? h(Codicon, { name: 'git-merge', size: 16, 'aria-hidden': true, style: { color: 'var(--folder)' } }) : folderIcon(folder),
     h('span', null, name), h('small', null, members.length))
   const actions = (Item) => [
     h(Item, { key: 'edit', onSelect: edit }, 'Edit group…'),
@@ -1359,7 +1360,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.4.1',
+  version: '0.4.2',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)

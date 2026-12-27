@@ -36,7 +36,7 @@ async function pane(t, chats = sessions) {
     },
   }
   const SDK = {
-    host, icons: { Link: 'link' }, PROFILE_SWATCHES: [], useValue() {},
+    host, icons: {}, PROFILE_SWATCHES: [], useValue() {},
     useI18n: () => ({ t: { common: { save: 'Save' }, sidebar: { row: { rename: 'Rename', pin: 'Pin', statusNeedsInput: 'Needs input' } } } }),
     queryClient: {
       prefetchQuery(query) { pending = query.queryFn({ signal: new AbortController().signal }) },
@@ -94,7 +94,7 @@ test('a passive subscription groups existing chats in their lanes, independently
   assert.deepEqual(roles(work), ['parent', 'child', 'child'])
   assert.equal(find(tree, n => n['data-group']).length, sessions.length)
   assert.equal(find(tree, n => n['data-work']).length, 1)
-  assert.equal(find(work, n => n.type === 'link' || n.name === 'link').length, 1)
+  assert.equal(find(button(work), n => n.name === 'git-merge').length, 1)
   assert.equal(find(work, n => n === 'Rename' || n === 'Pin').length, 6)
   button(work).onClick()
   const folded = ui.show(links)

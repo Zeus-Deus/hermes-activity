@@ -26,16 +26,56 @@ export function moveWork(order, key, target, after, folders = []) {
   return next.every((k, i) => k === order[i]) ? order : next
 }
 
-// Apply folders to one already sorted, filtered status. Never change the
+// Match both ends against the full snapshot, before status, search or machine
+// filters. A stored session ID (including a lineage alias) is local to a route.
+function linkKey(route, id) {
+  const parts = [route?.connectionId, route?.profile, route?.targetProfile, route?.installId, id]
+  if (parts.every(s => typeof s === 'string' && s.trim())) return JSON.stringify(parts)
+}
+
+export function linkedWork(rows, links) {
+  const linked = new Map()
+  if (!Array.isArray(links) || !links.length) return linked
+  const aliases = new Map()
+  for (const row of rows) {
+    if (row.pending) continue
+    const agent = row.agent
+    const route = { ...agent, targetProfile: agent.targetProfile || agent.profile }
+    for (const id of new Set([row.id, row.resolved_id, row._lineage_root_id])) {
+      const key = linkKey(route, id)
+      if (key) aliases.set(key, aliases.has(key) ? null : row)
+    }
+  }
+  const resolve = end => aliases.get(linkKey(end, end?.sessionId))
+  const parents = new Map()
+  for (const pair of links) {
+    const parent = resolve(pair?.parent), child = resolve(pair?.child)
+    if (!parent || !child || parent === child) continue
+    parents.set(child, parents.has(child) && parents.get(child) !== parent ? null : parent)
+  }
+  // Don't guess between conflicting parents. If a child is also coordinating
+  // work, show it just once, at the head of its own group.
+  for (const [child, parent] of parents) {
+    if (!parent) continue
+    linked.set(parent.key, parent)
+    if (!linked.has(child.key)) linked.set(child.key, parent)
+  }
+  return linked
+}
+
+// Apply groups to one already sorted, filtered status. Never change the
 // underlying queue or pull a Working chat into Ready with its siblings.
-export function groupRows(rows, folders) {
+export function groupRows(rows, folders, linked) {
   const membership = new Map(), blocks = new Map()
   for (const folder of folders) for (const key of folder.keys) membership.set(key, folder)
   for (const row of rows) {
-    const folder = membership.get(row.key)
-    const slot = folder || row
-    if (!blocks.has(slot)) blocks.set(slot, { folder, rows: [] })
-    blocks.get(slot).rows.push(row)
+    const coordinator = linked?.get(row.key)
+    const folder = coordinator ? undefined : membership.get(row.key)
+    const slot = coordinator || folder || row
+    if (!blocks.has(slot)) blocks.set(slot, { folder, coordinator, rows: [] })
+    const members = blocks.get(slot).rows
+    if (coordinator?.key === row.key) members.unshift(row)
+    else members.push(row)
   }
   return [...blocks.values()]
 }
@@ -53,7 +93,16 @@ export function assignFolder(folders, key, name) {
 // A row carries its key and original folder (if any). A header carries just
 // the folder name. Resolve both against the full, current status, not the
 // filtered or folded subset the pointer happened to see.
-export function applyDrop(order, folders, source, target, position) {
+export function applyDrop(order, folders, source, target, position, linked) {
+  if (linked?.size) {
+    // Reorder only free slots. Even dragging a whole manual folder must
+    // leave its currently linked members in place, with membership intact.
+    const movable = order.filter(key => !linked.has(key))
+    const moved = applyDrop(movable, folders, source, target, position)
+    if (!moved) return null
+    let index = 0
+    return { folders: moved.folders, order: order.map(key => linked.has(key) ? key : moved.order[index++]) }
+  }
   const blocks = groupRows(order.map(key => ({ key })), folders)
   const locate = ({ key, folder }) => blocks.find(block =>
     block.folder?.name === folder && (key ? block.rows.some(r => r.key === key) : !!folder))
@@ -84,15 +133,18 @@ export function applyDrop(order, folders, source, target, position) {
 }
 
 const dragItem = '[data-work], [data-folder]'
+const linkedBlock = '[data-linked-group]'
 function descriptor(node) {
   return { key: node.dataset.work, folder: node.closest('[data-folder]')?.dataset.folder }
 }
 
 // Lines mean insertion at that indentation; a highlighted header means join.
 // The gutter and outer edges are exits even if every chat is grouped.
+// null marks a protected area that also vetoes a previously drawn line.
 function dropAt(d) {
   const hit = d.section.ownerDocument.elementFromPoint(d.x, d.y)
   if (!hit || !d.list.contains(hit)) return
+  if (hit.closest(linkedBlock)) return null
   const section = hit.closest('[data-lane]')
   if (section !== d.section) {
     if (hit === d.list && d.y >= d.section.getBoundingClientRect().bottom && !d.section.nextElementSibling)
@@ -103,7 +155,8 @@ function dropAt(d) {
   if (!item) {
     if (hit.closest('.ha-group')) return [section, 'before']
     if (hit === section) {
-      const next = [...section.children].find(el => el.matches(dragItem) && el.getBoundingClientRect().top > d.y)
+      const next = [...section.children].find(el => el.matches(`${dragItem}, ${linkedBlock}`) && el.getBoundingClientRect().top > d.y)
+      if (next?.matches(linkedBlock)) return null
       return next ? [next, 'before'] : [section, 'after']
     }
     return
@@ -182,7 +235,12 @@ export function workDrag(commit) {
         cancelAnimationFrame(drag.frame)
         update()
       },
-      onPointerUp(e) { if (drag?.pointer === e.pointerId) finish(true) },
+      onPointerUp(e) {
+        if (drag?.pointer !== e.pointerId) return
+        // A live update can put a linked block under a stationary pointer.
+        // Never commit a stale insertion line through the new heading or rows.
+        finish(!!drag.target && dropAt({ ...drag, x: e.clientX, y: e.clientY }) !== null)
+      },
       onLostPointerCapture(e) { if (drag?.pointer === e.pointerId) finish(false) },
       onPointerCancel(e) { if (drag?.pointer === e.pointerId) finish(false) },
       onClickCapture(e) {
@@ -202,7 +260,9 @@ export function workDrag(commit) {
         e.stopPropagation()
         const source = e.currentTarget.closest(dragItem)
         const after = e.key === 'ArrowDown'
-        const sibling = after ? source.nextElementSibling : source.previousElementSibling
+        const step = after ? 'nextElementSibling' : 'previousElementSibling'
+        let sibling = source?.[step]
+        while (sibling?.matches(linkedBlock) && !sibling.matches(dragItem)) sibling = sibling[step]
         if (sibling?.matches(dragItem))
           commit(descriptor(source), descriptor(sibling), after ? 'after' : 'before', source.closest('[data-lane]').dataset.lane)
       },

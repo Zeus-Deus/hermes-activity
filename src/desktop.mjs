@@ -1,7 +1,7 @@
 import * as SDK from '@hermes/plugin-sdk'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { createSync, reviewKeys, applyReview, syncOrder } from './sync.mjs'
-import { alignWork, applyDrop, workDrag, assignFolder, groupRows } from './order.mjs'
+import { alignWork, applyDrop, workDrag, assignFolder, groupRows, linkedWork } from './order.mjs'
 import { merge, act, routeFor, sourceKey } from './queue.mjs'
 import { collect, openBot, agentName, device, matches, orderedAgents, pickerChoices, enterChoice, ownsDraft, hoverProvider, pinTarget, renameChat } from './sources.mjs'
 
@@ -27,6 +27,10 @@ const {
 } = SDK
 const id = 'hermes-activity'
 const paneId = `${id}:queue`
+// Linked Work owns this optional cache entry. Observe only, never seed it,
+// fetch links from gateways, persist them or remove the publisher's query.
+const linkedKey = ['hermes-linked-work', 'session-links', 'v1']
+const readLinks = () => SDK.queryClient.getQueryData(linkedKey) ?? []
 const groups = {
   need: 'Needs you',
   ready: 'Ready for review',
@@ -93,6 +97,12 @@ const style = `
 [data-hermes-activity] .ha-folder .ha-row {margin-inline-start:1.55rem}
 [data-hermes-activity] .ha-folder .ha-row::before {content:"";position:absolute;inset-inline-start:-.78rem;top:-.14rem;height:calc(50% + .14rem);width:.7rem;border-inline-start:1px solid var(--rail);border-bottom:1px solid var(--rail);border-end-start-radius:.5rem;pointer-events:none}
 [data-hermes-activity] .ha-folder .ha-row:not(:last-child) .ha-open::before {content:"";position:absolute;inset-inline-start:-.78rem;top:calc(50% - .5rem);bottom:0;border-inline-start:1px solid var(--rail);pointer-events:none}
+[data-hermes-activity] [data-linked-group] {display:flow-root;padding-block:.15rem}
+[data-hermes-activity] [data-linked-group] .ha-fold {color:var(--brand);border-radius:var(--control)}
+[data-hermes-activity] [data-linked-group] .ha-fold:hover {background:var(--hover)}
+[data-hermes-activity] [data-linked-group] .ha-fold:disabled {opacity:1}
+[data-hermes-activity] [data-linked-role=child] {margin-inline-start:1.55rem}
+[data-hermes-activity] [data-linked-role=child]::before {content:"";position:absolute;inset-inline-start:-.65rem;inset-block:-.07rem;border-inline-start:2px solid color-mix(in srgb,var(--brand) 35%,transparent)}
 [data-hermes-activity] .ha-past {border-top:1px solid var(--line);padding:.25rem var(--portal-sidebar-gutter,1rem) .6rem}
 [data-hermes-activity] .ha-row {position:relative;display:flex;align-items:center;border-radius:var(--portal-sidebar-machine-radius,.65rem);margin-block:.12rem}
 [data-hermes-activity] :is([data-lane],[data-folder]) {position:relative}
@@ -320,7 +330,22 @@ function Folder({ folder, status, members, tint, search, update, edit, renderRow
     (collapsed ? members.filter(isCurrent) : members).map(r => renderRow(r, folder)))
 }
 
-function Row({ r, active, drag, onOpen, onAction, onRename, onPin, onRead, branch, project, simple, copy, organize }) {
+function LinkedGroup({ coordinator, members, search, renderRow, isCurrent }) {
+  const [closed, toggle] = useState(false)
+  const expanded = search || members[0].group === 'need'
+  const collapsed = closed && !expanded
+  const title = `Linked Work · ${coordinator.bot ? agentName(coordinator.agent) : coordinator.title}`
+  return h('section', { 'data-linked-group': '', 'aria-label': title },
+    h('button', { className: 'ha-fold', 'aria-expanded': !collapsed, disabled: expanded, title,
+      onClick: () => toggle(v => !v) },
+      icon(collapsed ? 'ChevronRight' : 'ChevronDown', 13),
+      h(Codicon, { name: 'link', size: '1rem', 'aria-hidden': true }),
+      h('span', null, title), h('small', null, members.length)),
+    (collapsed ? members.filter(isCurrent) : members).map(r =>
+      renderRow(r, undefined, coordinator.key === r.key ? 'parent' : 'child')))
+}
+
+function Row({ r, active, drag, linkedRole, onOpen, onAction, onRename, onPin, onRead, branch, project, simple, copy, organize }) {
   const name = agentName(r.agent),
     machine = device(r.agent),
     title = r.bot ? name : r.title
@@ -376,7 +401,8 @@ function Row({ r, active, drag, onOpen, onAction, onRename, onPin, onRead, branc
   )
   const row = h(
     'div',
-    { className: 'ha-row', 'aria-current': active, 'data-group': r.group, 'data-work': drag ? r.key : undefined },
+    { className: 'ha-row', 'aria-current': active, 'data-group': r.group,
+      'data-work': drag ? r.key : undefined, 'data-linked-role': linkedRole },
     h(
       Tooltip,
       { delayDuration: 350 },
@@ -466,7 +492,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.3.0',
+  version: '0.4.0',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -520,6 +546,9 @@ export default {
     const pendingPins = new Map()
     const identities = new Map()
     let rows = [], scan = 0
+    // A drag, context menu or naming dialog can outlive its render. Recheck
+    // both the publisher's cache and the latest fleet at the point of mutation.
+    const currentLinks = () => linkedWork(rows, readLinks())
     let applied = storage.get('applied-order-v1', null)
     function rememberOrder(op) {
       applied = op
@@ -640,12 +669,13 @@ export default {
         saveFolders(folders.map(f => f === folder ? next : f).filter(Boolean))
       }
       function organize(row, name) {
+        if (currentLinks().has(row.key)) return
         if (name === undefined) editFolder({ name: '', keys: [row.key], closed: [] })
         else saveFolders(assignFolder(folders, row.key, name))
       }
       function saveFolder(next) {
         if (editing.name) replaceFolder(editing, next)
-        else saveFolders([...assignFolder(folders, next.keys[0], null), next])
+        else if (!currentLinks().has(next.keys[0])) saveFolders([...assignFolder(folders, next.keys[0], null), next])
       }
       function pinRow(row, pinned) {
         const target = pinTarget(row, rows)
@@ -669,6 +699,7 @@ export default {
       }, [draft, owner, selected, runtime])
       useEffect(() => host.settings.subscribe('sessionListDensity', setDensity), [])
       const result = useQuery({ ...query, refetchInterval: 10000, refetchOnWindowFocus: true })
+      const links = useQuery({ queryKey: linkedKey, enabled: false, queryFn: readLinks })?.data
       useEffect(() => {
         const timer = setTimeout(() => SDK.queryClient.invalidateQueries({ queryKey: key }), 500)
         return () => clearTimeout(timer)
@@ -720,6 +751,10 @@ export default {
         () => merge(structuredClone(ledger), current, seconds()).items,
         [current, revision],
       )
+      const linked = useMemo(() => linkedWork(snapshot, links), [snapshot, links])
+      useEffect(() => {
+        if (editing && !editing.name && linked.has(editing.keys[0])) editFolder(null)
+      }, [editing, linked])
       const ids = new Set(),
         duplicates = new Set()
       for (const r of snapshot) {
@@ -733,7 +768,7 @@ export default {
         selected === (r.resolved_id || r.id)
       const drag = useMemo(() => workDrag((source, target, position, group) => {
         const active = prefs.groups ? folders : []
-        const drop = applyDrop(orders[group], active, source, target, position)
+        const drop = applyDrop(orders[group], active, source, target, position, currentLinks())
         if (!drop) return
         if (drop.folders !== active) saveFolders(drop.folders)
         const next = drop.order
@@ -748,7 +783,7 @@ export default {
         }
         refresh()
       }), [])
-      useEffect(() => drag.cancel, [drag])
+      useEffect(() => drag.cancel, [drag, links])
       const classified = snapshot
         .map((r) => ({ ...r }))
         .map((r) => {
@@ -773,7 +808,7 @@ export default {
       }, [current, revision, owner, focusedBusy, selected])
       const activeFolders = prefs.groups ? folders : []
       const folderNames = new Map()
-      for (const f of activeFolders) for (const key of f.keys) folderNames.set(key, f.name)
+      for (const f of activeFolders) for (const key of f.keys) if (!linked.has(key)) folderNames.set(key, f.name)
       const visible = classified.filter((r) => {
           return (
             (!machine || machine === r.agent.connectionId) &&
@@ -887,29 +922,38 @@ export default {
           icon(collapsed ? 'ChevronRight' : 'ChevronDown', 14),
         )
         if (g === 'past' && collapsed) return h('div', { className: 'ha-past' }, header)
-        const renderRow = (r, folder) => h(Row, {
-          key: r.key, r, active: isCurrent(r), drag: order ? drag.events : undefined,
+        // Keep a linked block together across the page boundary, but only
+        // within this filtered lane. Unrelated rows keep their usual limit.
+        const page = rows.slice(0, limit)
+        if (!collapsed && linked.size && rows.length > limit) {
+          const shown = new Set(page.map(r => linked.get(r.key)).filter(Boolean))
+          for (const row of rows.slice(limit)) if (shown.has(linked.get(row.key))) page.push(row)
+        }
+        const renderRow = (r, folder, linkedRole) => h(Row, {
+          key: r.key, r, linkedRole, active: isCurrent(r), drag: order && !linkedRole ? drag.events : undefined,
           copy, project: prefs.projects !== false, branch: prefs.branch, simple: prefs.simple,
           onOpen: intent => open(r.agent, r, false, intent),
           onRename: () => setRenaming(r),
           onPin: pinned => pinRow(r, pinned),
           onRead: () => markRead([r]),
           onAction: () => decide(r),
-          organize: prefs.groups && folderMenu(folder, folders, name => organize(r, name)),
+          organize: prefs.groups && !linkedRole && folderMenu(folder, folders, name => organize(r, name)),
         })
         return h(
           'section',
           { key: g, 'data-lane': order ? g : undefined },
           header,
-          !collapsed && groupRows(rows.slice(0, limit), activeFolders).map(({ folder, rows: members }) =>
+          !collapsed && groupRows(page, activeFolders, linked).map(({ folder, coordinator, rows: members }) =>
+            coordinator ? h(LinkedGroup, { key: `linked:${coordinator.key}`, coordinator, members, renderRow,
+              search: !!text.trim(), isCurrent }) :
             folder ? h(Folder, { key: `folder:${folder.name}`, folder, status: g, members, renderRow,
               drag: order ? drag.events : undefined,
               tint: prefs.tint, search: !!text.trim(), isCurrent, edit: () => editFolder(folder),
               update: next => replaceFolder(folder, next),
             }) : renderRow(members[0])),
           !collapsed &&
-            rows.length > limit &&
-            h('button', { className: 'ha-link', onClick: () => more(limit + 40) }, 'Show more'),
+            rows.length > page.length &&
+            h('button', { className: 'ha-link', onClick: () => more(page.length + 40) }, 'Show more'),
         )
       }
       const syncHost = activitySync.route && current.find(p => sourceKey(p.agent) === sourceKey(activitySync.route))?.agent

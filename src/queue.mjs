@@ -10,6 +10,8 @@ export function routeFor(a) {
 }
 
 export const sourceKey = (a) => JSON.stringify([a.connectionId, a.profile, a.targetProfile || a.profile])
+// One turn of a stored session: its ID and message count.
+export const revOf = (row) => JSON.stringify([row.resolved_id || row.id, Number(row.message_count || 0)])
 export const recentFirst = (a, b) => b.at - a.at
 
 export function merge(state, pages, now) {
@@ -30,22 +32,26 @@ export function merge(state, pages, now) {
       seen.add(key)
       const at = Number(row.last_active || row.last_activity_at || row.started_at || 0)
       const count = Number(row.message_count || 0)
-      const rev = JSON.stringify([row.resolved_id || row.id, count])
+      const rev = revOf(row)
       const prev = state.entries[key]
       const changed = prev ? prev.rev !== rev : since && at >= since && count > 0
       let group = prev?.group || 'history'
       let fresh = prev?.fresh ?? Boolean(row.unread)
+      // Work can come and go before the message count moves. Counting its starts
+      // keeps an action from before it off the result.
+      let runs = prev?.runs
       const unconfirmed =
         offline || row.offline || (row.unknown && ['need', 'work'].includes(group) && !row.live)
       if (!unconfirmed) {
         if (row.live) {
+          if (prev && group !== 'work' && group !== 'need') runs = (runs || 0) + 1
           group = row.live
           fresh = false
         } else if (changed || group === 'work' || group === 'need') {
           group = 'ready'
           fresh = true
         }
-        state.entries[key] = { rev, group, fresh }
+        state.entries[key] = { rev, group, fresh, ...(runs && { runs }) }
       }
       const item = {
         ...row,
@@ -54,7 +60,9 @@ export function merge(state, pages, now) {
         rev,
         at,
         group: unconfirmed && group !== 'history' && group !== 'past' ? 'stale' : group,
+        last: group, // as last confirmed, also while unavailable
         fresh,
+        runs,
         offline: !!(offline || row.offline),
       }
       items.push(item)
@@ -77,9 +85,13 @@ export function merge(state, pages, now) {
   return { state, items: items.sort(recentFirst) }
 }
 
+// Whether the ledger still holds the turn and status the user acted on.
+export const sameReceipt = (entry, item) =>
+  !!entry && entry.rev === item.rev && entry.group === item.group && entry.runs === item.runs
+
 export function act(state, item, action) {
   const entry = state.entries[item.key]
-  if (item.offline || !entry || entry.rev !== item.rev || entry.group !== item.group) return false
+  if (item.offline || !sameReceipt(entry, item)) return false
   if (action === 'read') entry.fresh = false
   else if (action === 'settle' && entry.group === 'ready') entry.group = 'past'
   else if (action === 'restore' && ['history', 'past'].includes(entry.group)) entry.group = 'ready'

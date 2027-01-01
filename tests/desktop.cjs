@@ -29,6 +29,11 @@ async function test() {
   }
   await noDuplicateHeader()
   const button = (name) => pane.getByRole('button', { name, exact: true })
+  // With a mouse, row controls take clicks only while their row is hovered.
+  const press = async control => {
+    await control.locator('xpath=..').hover()
+    await control.click()
+  }
   await button('Search chats').waitFor()
   // Compare both views in the same window and theme. Read and filter counts can
   // differ between views, but the right-aligned controls should never move.
@@ -138,17 +143,17 @@ async function test() {
   await button('Search chats').click()
   await search.fill('Map the plugin API')
   const add = button('Add to Activity: Map the plugin API')
-  if (await add.count()) await add.click()
+  if (await add.count()) await press(add)
   const restore = button('Unsettle: Map the plugin API')
-  if (await restore.count()) await restore.click()
-  await button('Settle: Map the plugin API').click()
+  if (await restore.count()) await press(restore)
+  await press(button('Settle: Map the plugin API'))
   await restore.waitFor()
-  await restore.click()
-  const ready = pane.locator('[data-group="ready"] .ha-open')
+  await press(restore)
+  const ready = pane.locator('[data-lane="ready"] [data-group="ready"] .ha-open')
   await search.fill('Inspect the build cache')
   for (const action of ['Add to Activity', 'Unsettle']) {
     const control = button(`${action}: Inspect the build cache`)
-    if (await control.count()) await control.click()
+    if (await control.count()) await press(control)
   }
   await button('Close search').click()
   await ready.nth(1).waitFor()
@@ -200,7 +205,7 @@ async function test() {
   await menuItem('Review together').click()
   await folder.getByText('Inspect the build cache', { exact: true }).waitFor()
   assert.ok(await page.getByText('Where is the cache growing?', { exact: true }).first().isVisible())
-  await button('Group actions: Review together').click()
+  await press(button('Group actions: Review together'))
   await menuItem('Remove group').click()
   await folder.waitFor({ state: 'detached' })
   assert.equal(await dialog.count(), 0)
@@ -234,6 +239,22 @@ async function test() {
   await page.getByText('Where is the cache growing?', { exact: true }).first().waitFor()
   await toggleGroups()
   console.log('PASS: row menu, drag, keyboard, remove groups and reopen both chats')
+  // Postpone a chat to a chosen time, then bring it back by hand.
+  const title = 'Map the plugin API', later = pane.locator('.ha-foot [aria-expanded]').filter({ hasText: 'Later' })
+  await press(button(`Later: ${title}`))
+  await menuItem('Custom…').click()
+  const day = new Date(Date.now() + 2 * 86400000)
+  const two = n => String(n).padStart(2, '0')
+  await dialog.locator('input[type=date]').fill(`${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}`)
+  await dialog.locator('input[type=time]').fill('14:30')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await later.waitFor()
+  assert.equal(await pane.locator('[data-lane="ready"]').getByText(title, { exact: true }).count(), 0)
+  await later.click()
+  await press(button(`Bring back: ${title}`))
+  await later.waitFor({ state: 'detached' })
+  await pane.locator('[data-lane="ready"]').getByText(title, { exact: true }).waitFor()
+  console.log('PASS: postpone to a custom time and bring back')
   await button('New chat').click()
   const picker = pane.getByPlaceholder('Find an agent')
   await picker.fill('Hermes')

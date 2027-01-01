@@ -2,7 +2,9 @@ import * as SDK from '@hermes/plugin-sdk'
 import { createElement as h, useEffect, useMemo, useRef, useState } from 'react'
 import { createSync, reviewKeys, applyReview, syncOrder } from './sync.mjs'
 import { alignWork, applyDrop, workDrag, assignFolder, groupRows, linkedWork } from './order.mjs'
-import { merge, act, routeFor, sourceKey } from './queue.mjs'
+import { merge, act, routeFor, sourceKey, revOf, sameReceipt } from './queue.mjs'
+import { laterChoices, toFields, fromFields, applyLater, endedLater, laterTurn, wakeOrder, wakeLabel } from './later.mjs'
+import { applyBots, botKey, botState, botSummary, reopen } from './bots.mjs'
 import { collect, openBot, agentName, device, matches, orderedAgents, pickerChoices, enterChoice, ownsDraft, hoverProvider, pinTarget, renameChat } from './sources.mjs'
 
 const {
@@ -36,6 +38,8 @@ const groups = {
   ready: 'Ready for review',
   work: 'Working',
   stale: 'Status unavailable',
+  bots: 'Bots',
+  later: 'Later',
   past: 'Settled',
   history: 'From Chats',
 }
@@ -73,6 +77,8 @@ const style = `
 [data-hermes-activity] .ha-pad {margin:0 var(--portal-sidebar-gutter,1rem) var(--portal-sidebar-actions-gap,.75rem)}
 /* New chat's slab: 40px, the control radius, the action fill and no rim. Two actions share it,
    split by the rule native draws before its agent picker. */
+[data-window-start][data-window-top]:not([data-zone-header]) [data-hermes-activity] {border-start-start-radius:calc(var(--portal-radius-frame) - var(--frame-stroke-width))}
+[data-window-start][data-window-bottom] [data-hermes-activity] {border-end-start-radius:calc(var(--portal-radius-frame) - var(--frame-stroke-width))}
 [data-hermes-activity] .ha-start {display:flex;flex-shrink:0;min-height:var(--portal-row-panel,2.5rem);border-radius:var(--control);background:var(--action);overflow:hidden}
 [data-hermes-activity] .ha-start > button {display:flex;flex:1 1 auto;min-width:0;height:auto;align-items:center;justify-content:flex-start;gap:var(--portal-sidebar-action-gap,.625rem);padding:0 var(--portal-sidebar-action-pad,.75rem);border-radius:0;background:transparent;color:var(--ui-text-primary);font:var(--portal-sidebar-action-weight,500) var(--portal-type-ui-size,.875rem)/var(--portal-sidebar-row-line,1.25rem) var(--portal-font-body,sans-serif)}
 [data-hermes-activity] .ha-start > button > span {min-width:0;overflow:hidden;text-align:start;text-overflow:ellipsis;white-space:nowrap}
@@ -97,6 +103,55 @@ const style = `
 [data-hermes-activity] .ha-folder .ha-row {margin-inline-start:1.55rem}
 [data-hermes-activity] .ha-folder .ha-row::before {content:"";position:absolute;inset-inline-start:-.78rem;top:-.14rem;height:calc(50% + .14rem);width:.7rem;border-inline-start:1px solid var(--rail);border-bottom:1px solid var(--rail);border-end-start-radius:.5rem;pointer-events:none}
 [data-hermes-activity] .ha-folder .ha-row:not(:last-child) .ha-open::before {content:"";position:absolute;inset-inline-start:-.78rem;top:calc(50% - .5rem);bottom:0;border-inline-start:1px solid var(--rail);pointer-events:none}
+/* Bots: folded, the section becomes the Bot Chat button; hovering that button peeks at it. */
+.ha-stack {display:flex;flex:none;align-items:center}
+.ha-stack > span {position:relative;display:grid;border-radius:50%;box-shadow:0 0 0 2px var(--ha-cut,var(--portal-sidebar-card,var(--ui-bg-elevated)))}
+.ha-stack > span + span {margin-inline-start:-.1rem}
+.ha-stack > span:nth-child(1) {z-index:2}
+.ha-stack > span:nth-child(2) {z-index:1}
+[data-hermes-activity] .ha-start > button > .ha-count {flex:none}
+.ha-count::before {content:"";display:inline-block;width:.42rem;height:.42rem;margin-inline-end:.38rem;vertical-align:.08rem;border-radius:50%;background:var(--ui-text-primary)}
+.ha-count[data-state=work]::before {background:var(--portal-text-brand,var(--ui-accent));animation:ha-breathe 1.8s ease-in-out infinite}
+.ha-count[data-state=need]::before {background:var(--portal-sidebar-amber,var(--ui-warning))}
+.ha-stack > span::after,.ha-peek .ha-orb::after {content:"";position:absolute;right:-.1rem;bottom:-.1rem;width:.42rem;height:.42rem;border-radius:50%;background:var(--portal-text-brand,var(--ui-accent));box-shadow:0 0 0 1.5px var(--ui-bg-elevated)}
+.ha-peek .ha-orb:not([data-state])::after {display:none}
+:is(.ha-stack > span,.ha-peek .ha-orb)[data-state=need]::after {background:var(--portal-sidebar-amber,var(--ui-warning))}
+:is(.ha-stack > span,.ha-peek .ha-orb)[data-state=new]::after {background:var(--ui-text-primary)}
+:is(.ha-stack > span,.ha-peek .ha-orb)[data-state=work]::after {animation:ha-breathe 1.8s ease-in-out infinite}
+@keyframes ha-breathe {50% {opacity:.5}}
+@media (prefers-reduced-motion:reduce) {:is(.ha-stack > span,.ha-peek .ha-orb)::after,.ha-count::before {animation:none!important}}
+[data-hermes-activity] .ha-start > button > span.ha-stack {overflow:visible}
+[data-hermes-activity] .ha-start > button + button:has(.ha-stack,.ha-count) {flex:0 0 auto;max-width:68%;gap:.5rem;padding-inline:.65rem}
+[data-hermes-activity] .ha-start > button > .ha-needs {color:var(--portal-sidebar-amber,var(--ui-warning))}
+.ha-peek {font-size:.85rem;color:var(--ui-text-primary)}
+.ha-peek > div {display:grid;gap:.1rem;max-height:min(28rem,65vh);overflow:auto;scrollbar-width:thin}
+.ha-peek button {display:flex;align-items:center;gap:.65rem;width:100%;min-width:0;padding:.4rem .5rem;border-radius:.5rem;text-align:start}
+.ha-peek button:is(:hover,:focus-visible) {background:var(--portal-sidebar-hover,var(--ui-control-active-background))}
+.ha-peek .ha-orb {position:relative;display:grid;flex:none}
+.ha-peek .ha-who {min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ha-peek small {color:var(--ui-text-secondary);font-size:.76rem}
+.ha-peek .ha-who small {margin-inline-start:.4rem}
+.ha-peek [data-state=work] > small {color:var(--portal-text-brand,var(--ui-accent))}
+.ha-peek [data-state=need] > small {color:var(--portal-sidebar-amber,var(--ui-warning))}
+.ha-peek [data-state=new] > small {color:var(--ui-text-primary);font-weight:600}
+.ha-peek .ha-unfold {border-top:1px solid var(--ui-stroke-secondary);border-radius:0 0 .5rem .5rem;margin-top:.25rem;color:var(--ui-text-secondary);font-size:.78rem}
+.ha-peek [data-state=new] .ha-who {font-weight:600}
+.ha-peek .ha-who small {font-weight:400}
+[data-hermes-activity] .ha-live.ha-new {color:var(--ui-text-primary)}
+.ha-when-hint {margin-inline-start:auto;padding-inline-start:1.4rem;color:var(--ui-text-secondary);font-size:.78rem}
+.ha-when {display:flex;gap:.6rem}
+.ha-when label {display:grid;gap:.3rem;flex:1;font-size:.78rem;color:var(--ui-text-secondary)}
+:root.dark .ha-when input {color-scheme:dark}
+[data-hermes-activity] .ha-foot {border-top:1px solid var(--line);padding:.25rem var(--portal-sidebar-gutter,1rem) .6rem}
+[data-hermes-activity] .ha-foot .ha-past {border:0;padding:0}
+[data-hermes-activity] .ha-foot .ha-group {padding-block:.5rem}
+[data-hermes-activity] .ha-foot > section {max-height:42vh;overflow:auto;scrollbar-width:thin}
+[data-hermes-activity] .ha-group em {font-style:normal;font-weight:400;font-size:.76rem;margin-left:auto}
+[data-hermes-activity] .ha-group em + svg {margin-left:0}
+[data-hermes-activity] .ha-action.ha-defer {right:2.3rem}
+[data-hermes-activity] .ha-action[data-state=open] {opacity:1;pointer-events:auto;background:var(--hover)}
+[data-hermes-activity] .ha-row:is(:hover,:focus-within,:has([data-state=open])):has(.ha-defer) .ha-text {padding-right:3.1rem}
+[data-hermes-activity] .ha-row:is(:hover,:focus-within,:has([data-state=open])):has(.ha-defer) .ha-time {display:none}
 [data-hermes-activity] .ha-past {border-top:1px solid var(--line);padding:.25rem var(--portal-sidebar-gutter,1rem) .6rem}
 [data-hermes-activity] .ha-row {position:relative;display:flex;align-items:center;border-radius:var(--portal-sidebar-machine-radius,.65rem);margin-block:.12rem}
 [data-hermes-activity] :is([data-lane],[data-folder]) {position:relative}
@@ -156,7 +211,7 @@ const style = `
 .hermes-activity-card .ha-line svg {flex:none;margin-top:.11rem}
 .hermes-activity-card .ha-tip-state {border-top:1px solid var(--ui-stroke-secondary);margin-top:.3rem;padding-top:.57rem;color:var(--ui-text-secondary);font-size:.77rem}
 :root[data-portal-sidebar=slim] [data-hermes-activity] .ha-open {padding-block:.24rem}
-@media (hover:none) { [data-hermes-activity] .ha-action {opacity:1;pointer-events:auto} [data-hermes-activity] .ha-row:has(.ha-action) .ha-open {padding-right:2.25rem} [data-hermes-activity] .ha-row:has(.ha-action) .ha-label {padding-right:0} [data-hermes-activity] .ha-row:has(.ha-action) .ha-time {visibility:visible!important} }
+@media (hover:none) { [data-hermes-activity] .ha-action {opacity:1;pointer-events:auto} [data-hermes-activity] .ha-row:has(.ha-action) .ha-open {padding-right:2.25rem} [data-hermes-activity] .ha-row:has(.ha-defer) .ha-open {padding-right:4.1rem} [data-hermes-activity] .ha-row:has(.ha-action) .ha-label {padding-right:0} [data-hermes-activity] .ha-row:has(.ha-action) .ha-time {visibility:visible!important} }
 @container activity (max-width:290px) { [data-hermes-activity] .ha-list {padding-inline:.4rem} }
 @container activity (max-width:270px) { [data-hermes-activity] .ha-title {font-size:1.5rem} }
 @container activity (max-width:250px) { [data-hermes-activity] .ha-start > button {gap:.375rem;padding-inline:.5rem} }
@@ -174,7 +229,13 @@ const tool = (title, onClick, child, active) =>
   )
 const item = (label, onSelect, checked = false) =>
   h(DropdownMenuItem, { key: label, onSelect }, label, checked && icon('Check'))
+// Later and Bots show a row elsewhere; its receipt keeps the ledger's status.
+const sessionOf = (r) => r.resolved_id || r.id
+const receipt = (r) => (r.was ? { ...r, group: r.was } : r)
+const changed = 'Activity changed. Review the latest turn.'
+const laterFailed = 'Could not save Later on this device.'
 const seconds = () => Math.floor(Date.now() / 1000)
+const clockTime = (at) => new Date(at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 function age(at) {
   const t = Math.max(0, seconds() - at)
   if (!at) return ''
@@ -333,11 +394,7 @@ function Folder({ folder, coordinator, status, members, tint, search, update, ed
       renderRow(r, folder, coordinator && (coordinator.key === r.key ? 'parent' : 'child'))))
 }
 
-function Row({ r, active, drag, linkedRole, onOpen, onAction, onRename, onPin, onRead, branch, project, simple, copy, organize }) {
-  const name = agentName(r.agent),
-    machine = device(r.agent),
-    title = r.bot ? name : r.title
-  const action = { past: 'Unsettle', history: 'Add to Activity', ready: 'Settle' }[r.group]
+function statusText(r, simple, copy) {
   let status = ''
   if (r.group === 'need') status = simple ? copy.statusNeedsYou : copy.statusNeedsInput
   if (r.group === 'work')
@@ -349,6 +406,89 @@ function Row({ r, active, drag, linkedRole, onOpen, onAction, onRename, onPin, o
           : copy.statusBackgroundAdvanced
         : copy.statusWorking
   if (r.group === 'stale') status = r.offline ? 'Offline' : 'Unknown'
+  return status || (r.dock && botState(r) === 'new' ? 'New reply' : '')
+}
+
+const statusLabel = (r, simple, copy) => h('span', {
+  className: 'ha-live' + (r.group === 'work' ? '' : r.group === 'ready' ? ' ha-new' : ' ha-warn'),
+}, statusText(r, simple, copy))
+
+// Hover peeks, click opens the full picker. The peek never takes focus, so
+// the keyboard and touch path stays the button itself.
+function BotButton({ bots, folded, simple, copy, onPick, onOpen, onUnfold }) {
+  const [peek, setPeek] = useState(false)
+  const timer = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const soon = (value, ms) => () => { clearTimeout(timer.current); timer.current = setTimeout(() => setPeek(value), ms) }
+  const close = (run) => () => { clearTimeout(timer.current); setPeek(false); run() }
+  const active = folded && bots.length > 0
+  useEffect(() => { if (!active) setPeek(false) }, [active])
+  const { bots: busy, parts, text } = botSummary(folded ? bots : [])
+  // Past three there is no room for everyone, so count by colour instead of picturing some.
+  const button = (extra) => h(Button, { variant: 'ghost', ...extra },
+    !text ? icon('MessageCircle') : busy.length <= 3 && h('span', { className: 'ha-stack' },
+      busy.map(r => h('span', { key: r.key, 'data-state': botState(r) },
+        h(AgentOrb, { size: 20, profile: r.agent.profile, connectionId: r.agent.connectionId })))),
+    busy.length > 3
+      ? parts.map(([state, words]) => h('span', { key: state, className: 'ha-count', 'data-state': state }, words))
+      : h('span', { className: parts[0]?.[0] === 'need' ? 'ha-needs' : undefined }, text || 'Bot Chat'))
+  if (!active) return button({ onClick: onPick })
+  const hovered = (e) => e.pointerType === 'mouse'
+  return h(SDK.Popover, { open: peek, onOpenChange: setPeek },
+    h(SDK.PopoverTrigger, { asChild: true }, button({
+      'aria-label': `Bot Chat${text ? ': ' + text : ''}`, 'aria-haspopup': undefined,
+      onPointerEnter: e => hovered(e) && soon(true, 180)(), onPointerLeave: soon(false, 220),
+      onClick: e => { e.preventDefault(); close(onPick)() } })),
+    h(SDK.PopoverContent, { variant: 'menu', align: 'end', 'aria-label': 'Active bots', style: { width: '18.5rem' },
+      onOpenAutoFocus: e => e.preventDefault(), onCloseAutoFocus: e => e.preventDefault(),
+      onPointerEnter: () => clearTimeout(timer.current), onPointerLeave: soon(false, 220) },
+      h('div', { className: 'ha-peek' },
+        h('div', null, bots.map(r => h('button', { key: r.key, 'data-state': botState(r) || undefined, disabled: r.offline, onClick: close(() => onOpen(r)) },
+          h('span', { className: 'ha-orb', 'data-state': botState(r) || undefined },
+            h(AgentOrb, { size: 24, profile: r.agent.profile, connectionId: r.agent.connectionId })),
+          h('span', { className: 'ha-who' }, agentName(r.agent), h('small', null, device(r.agent))),
+          h('small', null, statusText(r, simple, copy) || age(r.at))))),
+        h('button', { className: 'ha-unfold', onClick: close(onUnfold) }, icon('ChevronDown', 14), 'Show in the sidebar'))))
+}
+
+function LaterDialog({ row, onSave, onClose }) {
+  const { t } = useI18n()
+  const [value, set] = useState(() => toFields(row.until || laterChoices(seconds()).find(c => c.id === 'tomorrow').until))
+  // Keep an untouched deadline as it was: an hour can occur twice in autumn.
+  const kept = row.until > seconds() && toFields(row.until)
+  const until = kept && kept.date === value.date && kept.time === value.time ? row.until : fromFields(value.date, value.time, seconds())
+  const valid = until > seconds()
+  const save = () => { if (until > seconds()) { onSave(until); onClose() } }
+  const field = (type, label, extra) => h('label', null, label, h(Input, { type, value: value[type], ...extra,
+    onChange: e => set({ ...value, [type]: e.target.value }), onKeyDown: e => { if (e.key === 'Enter') { e.preventDefault(); save() } } }))
+  return h(SDK.Dialog, { open: true, onOpenChange: open => { if (!open) onClose() } },
+    h(SDK.DialogContent, { className: 'max-w-sm' },
+      h(SDK.DialogHeader, null, h(SDK.DialogTitle, null, 'Bring back at'), h(SDK.DialogDescription, null, row.title)),
+      h('div', { className: 'ha-when' }, field('date', 'Date', { min: toFields(seconds()).date, max: '9999-12-31', autoFocus: true }), field('time', 'Time')),
+      h('div', { role: 'status', style: { fontSize: '.82rem', color: 'var(--ui-text-secondary)' } }, valid
+        ? `Returns ${new Date(until * 1000).toLocaleString([], { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })}`
+        : until ? 'Choose a time in the future.' : 'Choose a valid date and time.'),
+      h(SDK.DialogFooter, null, h(Button, { variant: 'ghost', onClick: onClose }, t.common.cancel),
+        h(Button, { disabled: !valid, onClick: save }, t.common.save))))
+}
+
+// Mounted when a menu opens. Keep the turn the user saw: a refresh can replace
+// the row behind an open menu, and a new reply must not be postponed with it.
+function LaterItems({ Item, row, onLater }) {
+  const [seen] = useState(row)
+  return [
+    ...laterChoices(seconds()).map(c => h(Item, { key: c.id, onSelect: () => onLater(seen, c.id) }, c.label,
+      h('span', { className: 'ha-when-hint' }, c.id === 'week' ? wakeLabel(c.until, seconds(), undefined, true) : clockTime(c.until)))),
+    h(Item, { key: 'custom', onSelect: () => onLater(seen, 'custom') }, 'Custom…'),
+  ]
+}
+
+function Row({ r, active, drag, linkedRole, onLater, onSettle, onOpen, onAction, onRename, onPin, onRead, branch, project, simple, copy, organize }) {
+  const name = agentName(r.agent),
+    machine = device(r.agent),
+    title = r.bot ? name : r.title
+  const action = { past: 'Unsettle', history: 'Add to Activity', ready: 'Settle', later: 'Bring back' }[r.group]
+  const status = statusText(r, simple, copy)
   const open = h(
     'button',
     { className: 'ha-open', onClick: () => onOpen(), disabled: r.offline || r.pending, ...drag },
@@ -361,13 +501,14 @@ function Row({ r, active, drag, linkedRole, onOpen, onAction, onRename, onPin, o
         { className: 'ha-line ha-label' + (r.fresh ? ' ha-fresh' : '') },
         h('span', null, title),
         r.bot && icon('MessageCircle', 13),
-        !status && h('span', { className: 'ha-time' }, age(r.at)),
+        !status && h('span', { className: 'ha-time' }, r.group === 'later' ? wakeLabel(r.until, seconds()) : age(r.at)),
       ),
       h(
         'span',
         { className: 'ha-line' },
         h('span', null, `${r.bot ? 'Bot chat' : name} · ${machine}`),
-        status && h('span', { className: 'ha-live' + (r.group === 'work' ? '' : ' ha-warn') }, status),
+        status && statusLabel(r, simple, copy),
+        r.back && h('span', { className: 'ha-live' }, 'Back from Later'),
       ),
       project &&
         r.project &&
@@ -387,6 +528,9 @@ function Row({ r, active, drag, linkedRole, onOpen, onAction, onRename, onPin, o
         ),
     ),
   )
+  // A refresh can replace the row behind an open menu. Review actions apply to
+  // the turn that was showing when the menu opened, never to a newer one.
+  const [seen, see] = useState(r)
   const row = h(
     'div',
     { className: 'ha-row', 'aria-current': active, 'data-group': r.group,
@@ -417,7 +561,7 @@ function Row({ r, active, drag, linkedRole, onOpen, onAction, onRename, onPin, o
           r.model && !r.pending && !r.offline &&
             h(ProviderLine, { key: JSON.stringify([r.key, r.rev, r.model]), row: r }),
           h('span', { className: 'ha-tip-state' },
-            [status || groups[r.group], r.at ? age(r.at) : ''].filter(Boolean).join(' · '),
+            [status || (r.dock ? '' : groups[r.group]), r.at ? age(r.at) : ''].filter(Boolean).join(' · '),
           ),
         ),
       ),
@@ -427,31 +571,40 @@ function Row({ r, active, drag, linkedRole, onOpen, onAction, onRename, onPin, o
       h(
         'button',
         {
-          className: 'ha-action' + (r.group === 'ready' ? '' : ' ha-always'),
+          className: 'ha-action' + (['ready', 'later'].includes(r.group) ? '' : ' ha-always'),
           'aria-label': `${action}: ${title}`,
           title: action,
-          onClick: onAction,
+          onClick: () => onAction(r),
         },
-        icon(r.group === 'past' ? 'ArchiveOff' : r.group === 'ready' ? 'CheckCircle2' : 'Plus', 17),
+        icon(r.group === 'past' ? 'ArchiveOff' : r.group === 'ready' ? 'CheckCircle2' : r.group === 'later' ? 'ArrowUp' : 'Plus', 17),
       ),
+    action && onLater && ['ready', 'later'].includes(r.group) && !r.offline &&
+      h(DropdownMenu, null,
+        h(DropdownMenuTrigger, { asChild: true },
+          h('button', { className: 'ha-action ha-defer', 'aria-label': `${r.group === 'later' ? 'Change time' : 'Later'}: ${title}`, title: r.group === 'later' ? 'Change time' : 'Later' }, icon('Clock', 17))),
+        h(DropdownMenuContent, { align: 'end' }, h(LaterItems, { Item: DropdownMenuItem, row: r, onLater }))),
   )
   if (r.pending) return row
-  return h(SDK.ContextMenu, null,
+  return h(SDK.ContextMenu, { onOpenChange: open => { if (open) see(r) } },
     h(SDK.ContextMenuTrigger, { asChild: true }, row),
     h(SDK.ContextMenuContent, null,
       !r.bot && menuAction(copy.openInNewTab, 'add', () => onOpen('tab'), r.offline),
       !r.bot && menuAction(copy.rename, 'edit', onRename, r.offline),
       r.pinned !== undefined && menuAction(r.pinned ? copy.unpin : copy.pin,
         r.pinned ? 'pinned' : 'pin', () => onPin(!r.pinned), r.offline || r.ambiguous || !host.sessions?.pin),
-      r.fresh && !r.offline && menuAction(copy.markRead, 'mail-read', onRead),
+      r.fresh && !r.offline && menuAction(copy.markRead, 'mail-read', () => onRead(seen)),
       h(SDK.CopyButton, { appearance: 'context-menu-item', label: copy.copyId,
         text: r.resolved_id || r.id, errorMessage: copy.copyIdFailed, iconClassName: 'size-3.5 text-current' }),
       organize,
       action && !r.offline && h(SDK.ContextMenuSeparator),
-      action && !r.offline && menuAction(action, r.group === 'ready' ? 'check' : 'add', onAction)))
+      action && onLater && ['ready', 'later'].includes(r.group) && !r.offline && h(SDK.ContextMenuSub, null,
+        h(SDK.ContextMenuSubTrigger, null, icon('Clock', 15), r.group === 'later' ? 'Change time' : 'Later'),
+        h(SDK.ContextMenuSubContent, null, h(LaterItems, { Item: SDK.ContextMenuItem, row: seen, onLater }))),
+      r.group === 'later' && !r.offline && menuAction('Settle', 'check', () => onSettle(seen)),
+      action && !r.offline && menuAction(action, r.group === 'ready' ? 'check' : 'add', () => onAction(seen))))
 }
 
-function picker(kind, options, choose) {
+function picker(kind, options, choose, status = () => null) {
   return h(
     'div',
     { className: 'ha-list' },
@@ -469,7 +622,8 @@ function picker(kind, options, choose) {
             'span',
             { className: 'ha-text' },
             h('span', { className: 'ha-label' }, agentName(a)),
-            h('span', { className: 'ha-line' }, available ? device(a) : `${device(a)} · Unavailable`),
+            h('span', { className: 'ha-line' }, h('span', null, available ? device(a) : `${device(a)} · Unavailable`),
+              status(a)),
           ),
         ),
       ),
@@ -480,7 +634,7 @@ function picker(kind, options, choose) {
 export default {
   id,
   name: 'Hermes Activity',
-  version: '0.4.2',
+  version: '0.5.0',
   description: 'Review work across agents and machines in one sidebar.',
   register(ctx) {
     const reveal = () => host.revealPane(paneId)
@@ -514,6 +668,23 @@ export default {
       storage.set(`${group}-order-v1`, next)
     }
     const prefs = storage.get('display', {}) || {}
+    const shows = k => prefs[k] ?? ['projects', 'bots', 'later'].includes(k)
+    // Not cached: another window may have written since.
+    const readLater = () => storage.get('later-v1', {}) || {}
+    const readOpened = () => storage.get('bots-v1', {}) || {}
+    // A decision on this turn also ends its postponement.
+    function endLater(row) {
+      const next = readLater()
+      if (next[row.key]?.rev !== row.rev) return true
+      delete next[row.key]
+      return storage.set('later-v1', next) !== false
+    }
+    // Also without a pane, or work seen only at startup would go unnoticed.
+    function pruneLater(rows) {
+      const next = readLater(), ended = endedLater(next, rows, seconds())
+      for (const key of ended) delete next[key]
+      return ended.length ? storage.set('later-v1', next) !== false : null
+    }
     const savedFolders = storage.get('groups-v1', [])
     let folders = Array.isArray(savedFolders) ? savedFolders.filter(f =>
       typeof f?.name === 'string' && Array.isArray(f.keys) && Array.isArray(f.closed)) : []
@@ -554,7 +725,9 @@ export default {
       for (const row of rows) {
         const ids = identities.get(row.key)
         if (!ids || ids.rev !== row.rev || ids.install !== row.agent.installId) continue
-        if (applyReview(ledger.entries, row, sync.read(ids.review))) changed = true
+        if (!applyReview(ledger.entries, row, sync.read(ids.review))) continue
+        changed = true
+        if (ledger.entries[row.key].group === 'past' && !endLater(row)) host.notify({ kind: 'error', message: laterFailed })
       }
       if (changed) save()
     }
@@ -601,7 +774,8 @@ export default {
         const result = await collect(host, pages, cancelled)
         if (cancelled()) return null
         pages = result.pages
-        rows = merge(ledger, pages, seconds()).items
+        rows = merge(ledger, pages, seconds()).items.map(r => ({ ...r, source: sourceKey(r.agent) }))
+        pruneLater(rows)
         for (const [key, pin] of pendingPins) {
           const row = rows.find(r => r.key === key)
           if (pin.until <= Date.now() || !row || row.agent.installId !== pin.install ||
@@ -616,12 +790,14 @@ export default {
     const wakeSync = () => sync.tick()
     window.addEventListener('online', wakeSync)
     window.addEventListener('focus', wakeSync)
+    window.addEventListener('focus', notify)
     SDK.queryClient.prefetchQuery(query)
     ctx.onDispose(() => {
       disposed = true
       sync.stop()
       window.removeEventListener('online', wakeSync)
       window.removeEventListener('focus', wakeSync)
+      window.removeEventListener('focus', notify)
       generation++
       SDK.queryClient.removeQueries({ queryKey: key, exact: true })
     })
@@ -632,7 +808,7 @@ export default {
       const [mode, switchMode] = useState(''),
         [text, setText] = useState(''),
         [notice, tell] = useState('')
-      const [closed, fold] = useState({ past: true }),
+      const [closed, fold] = useState({ past: true, later: true }),
         [machine, scope] = useState(''),
         [status, narrow] = useState('')
       const [limit, more] = useState(40),
@@ -646,6 +822,8 @@ export default {
       const [roster, setRoster] = useState(null)
       const [draft, setDraft] = useState(null)
       const [renaming, setRenaming] = useState(null)
+      const [timing, setTiming] = useState(null)
+      const [allBots, showAllBots] = useState(false)
       const [editing, editFolder] = useState(null)
       const [managing, manageGroups] = useState(false)
       function saveFolders(next) {
@@ -664,6 +842,49 @@ export default {
       function saveFolder(next) {
         if (editing.name) replaceFolder(editing, next)
         else if (!currentLinks().has(next.keys[0])) saveFolders([...assignFolder(folders, next.keys[0], null), next])
+      }
+      function saveLater(edit) {
+        const next = readLater()
+        edit(next)
+        if (storage.set('later-v1', next) === false) return tell(laterFailed)
+        refresh()
+      }
+      function postpone(row, choice) {
+        const until = typeof choice === 'number' ? choice : laterChoices(seconds()).find(c => c.id === choice)?.until
+        const entry = ledger.entries[row.key]
+        // Another window can be ahead, so check its postponement as well.
+        const saved = readLater()[row.key]
+        const other = saved && saved.rev !== row.rev ? !laterTurn(row, saved) : saved?.until !== row.until
+        if (!sameReceipt(entry, receipt(row)) || entry.group !== 'ready' || other) {
+          tell(changed)
+          return refresh()
+        }
+        if (choice === 'custom') return setTiming(row)
+        if (!(until > seconds())) return tell('That time has passed. Choose another.')
+        saveLater(next => { next[row.key] = { rev: row.rev, at: row.at, until } })
+      }
+      // Only the postponement this row showed, never a newer one.
+      function bringBack(row) {
+        const saved = readLater()[row.key]
+        if (saved?.rev === row.rev && saved.until === row.until) saveLater(next => { delete next[row.key] })
+      }
+      // A reopened bot counts as recent again, even without a new turn.
+      function keepBot(source, id) {
+        if (storage.set('bots-v1', reopen(readOpened(), botKey(source, id), seconds())) === false)
+          tell('Could not keep this bot in Bots on this device.')
+        refresh()
+      }
+      function returnBot(row) {
+        const r = receipt(row)
+        if (!sameReceipt(ledger.entries[r.key], r)) return tell(changed)
+        if (['past', 'history'].includes(r.group)) decide(r)
+        keepBot(r.source, r.id)
+      }
+      // A bot from before Activity has no review state yet, so give it one.
+      function settleBot(row) {
+        if (row.was !== 'history') return decide(row)
+        if (!act(ledger, receipt(row), 'restore')) return tell(changed)
+        decide({ ...row, was: undefined })
       }
       function pinRow(row, pinned) {
         const target = pinTarget(row, rows)
@@ -715,8 +936,9 @@ export default {
         if (!disposed) setManual(ok ? 'done' : '')
       }
       const change = (k) => {
-        prefs[k] = k === 'projects' ? prefs[k] === false : !prefs[k]
+        prefs[k] = !shows(k)
         storage.set('display', prefs)
+        if (k === 'later' && status === k) narrow('')
         refresh()
       }
       const current = result.data?.pages || pages
@@ -736,7 +958,7 @@ export default {
       const options = choosing ? pickerChoices(roster || [], current, text) : []
       const devices = new Map(current.map((p) => [p.agent.connectionId, device(p.agent)]))
       const snapshot = useMemo(
-        () => merge(structuredClone(ledger), current, seconds()).items,
+        () => merge(structuredClone(ledger), current, seconds()).items.map(r => ({ ...r, source: sourceKey(r.agent) })),
         [current, revision],
       )
       const linked = useMemo(() => linkedWork(snapshot, links), [snapshot, links])
@@ -781,7 +1003,30 @@ export default {
           if (!r.offline && focusedBusy && isCurrent(r) && r.group !== 'need') r.group = 'work'
           return r
         })
+      // One clock for the whole render, so a deadline cannot fall between the
+      // rows below and the timer that redraws them.
+      const now = seconds(), later = readLater()
+      const botsOnTop = shows('bots') && !prefs.hideBots
+      const bots = botsOnTop ? applyBots(classified, readOpened(), agents.map(sourceKey), now) : []
+      if (shows('later')) applyLater(classified, later, now)
+      // Also with Later off: a postponement must not outlive its turn. Redrawing
+      // after a failed write would retry it at once.
+      useEffect(() => {
+        const ended = current.length ? pruneLater(classified) : null
+        if (ended) refresh()
+        else if (ended === false) tell(laterFailed)
+        // Nor may a dialog opened before this work postpone its result.
+        if (timing && classified.some(r => r.key === timing.key && ['work', 'need'].includes(r.group))) setTiming(null)
+      }, [current, revision, owner, selected, focusedBusy])
+      const wake = Math.min(...[...Object.values(later).map(l => l.until), ...bots.map(r => r.quietAt)].filter(at => at > now))
+      useEffect(() => {
+        if (wake === Infinity) return
+        // At most a minute, since a timer stands still while the computer sleeps.
+        const timer = setTimeout(refresh, Math.min(Math.max(0, wake - seconds()) * 1000 + 50, 60000))
+        return () => clearTimeout(timer)
+      }, [wake, revision])
       const aligned = alignWork(orders.work, classified)
+      // A chat waiting in Later gives up its place, so it returns on top as an arrival.
       const readyKeys = alignWork(orders.ready, classified, 'ready')
       const incoming = sync.orderOp()
       const useIncoming = incoming && incoming !== applied && aligned.length && classified.every(r =>
@@ -806,20 +1051,28 @@ export default {
             matches(text, r.title, agentName(r.agent), device(r.agent), r.branch, r.project, r.model, folderNames.get(r.key))
           )
         })
-      const unread = visible.filter((r) => r.fresh && r.group === 'ready' && !r.offline)
-      function markRead(rows) {
-        for (const row of rows)
-          if (act(ledger, row, 'read') && !row.ambiguous)
-            SDK.ackStoredSessionId(row.resolved_id || row.id, row.agent.profile)
+      const listed = visible.filter(r => !r.dock)
+      // A reply the user is looking at is not news. Checked again on window focus.
+      useEffect(() => {
+        const seen = bots.find(r => botState(r) === 'new' && isCurrent(r))
+        if (seen && document.hasFocus()) markRead([seen])
+      }, [current, revision, selected, owner])
+      function markRead(items) {
+        const read = items.filter(row => act(ledger, receipt(row), 'read'))
+        for (const row of read)
+          // Hermes takes no connection here, so the ID must be unique in the fleet.
+          if (rows.filter(r => sessionOf(r) === sessionOf(row)).length < 2)
+            SDK.ackStoredSessionId(sessionOf(row), row.agent.profile)
+        if (!read.length) return false
         save()
         refresh()
+        return true
       }
-      async function decide(r) {
-        if (!act(ledger, r, r.group === 'ready' ? 'settle' : 'restore')) {
-          tell('Activity changed. Review the latest turn.')
-          return
-        }
+      async function decide(row) {
+        const r = receipt(row)
+        if (!act(ledger, r, r.group === 'ready' ? 'settle' : 'restore')) return tell(changed)
         save()
+        if (!endLater(r)) tell(laterFailed)
         if (sync.info().route) {
           const ownerRoute = sync.info().route
           const entry = ledger.entries[r.key]
@@ -840,11 +1093,16 @@ export default {
       async function open(a, r, bot = false, intent) {
         const token = ++generation,
           valid = () => !disposed && token === generation
+        // Opening can take a while. Remember which turn this click was about; the
+        // picker knows only the agent, so look its conversation up.
+        const meant = r || (bot && rows.find(x => x.bot && x.source === sourceKey(a)))
+        const before = meant && { ...ledger.entries[meant.key] }
         setDraft(null)
         view('')
         try {
           if (!bot && !r?.bot) host.setWorkspaceScope?.('sessions')
-          if (bot || r?.bot) await openBot(host, a, r?.id, valid)
+          let found
+          if (bot || r?.bot) found = await openBot(host, a, r?.id, valid)
           else if (r)
             await host.openSession(r.resolved_id || r.id, {
               intent,
@@ -871,7 +1129,20 @@ export default {
             }
             if (!r) setDraft(a)
           }
-          if (r?.fresh) markRead([r])
+          if (!found) {
+            if (r?.fresh) markRead([r])
+            if (r?.back) bringBack(r)
+            return
+          }
+          const onTop = shows('bots') && !prefs.hideBots
+          const entry = meant && ledger.entries[meant.key]
+          // The registry can already be a session or a reply ahead of the list.
+          const same = sameReceipt(entry, before) && entry.rev === revOf(found)
+          const row = same && { ...meant, was: undefined, group: entry.group }
+          if (row && entry.fresh && (r || onTop)) markRead([row])
+          if (!onTop) return
+          if (row) returnBot(row)
+          else keepBot(sourceKey(a), found.id)
         } catch {
           if (valid())
             tell(
@@ -889,7 +1160,8 @@ export default {
         open(a, null, bot)
       }
       const section = (g) => {
-        const rows = visible.filter((r) => r.group === g)
+        const rows = listed.filter((r) => r.group === g)
+        if (g === 'later') rows.sort(wakeOrder)
         const order = g === 'work' ? orderedKeys : g === 'ready' ? readyKeys : null
         if (order) {
           const ranks = new Map(order.map((k, i) => [k, i]))
@@ -907,9 +1179,11 @@ export default {
           },
           groups[g],
           h('span', null, rows.length),
+          g === 'later' && collapsed && h('em', null, `Next: ${wakeLabel(rows[0].until, seconds(), undefined, true)}`),
           icon(collapsed ? 'ChevronRight' : 'ChevronDown', 14),
         )
         if (g === 'past' && collapsed) return h('div', { className: 'ha-past' }, header)
+        if (g === 'later' && collapsed) return header
         // Keep a linked block together across the page boundary, but only
         // within this filtered lane. Unrelated rows keep their usual limit.
         const page = rows.slice(0, limit)
@@ -919,12 +1193,14 @@ export default {
         }
         const renderRow = (r, folder, linkedRole) => h(Row, {
           key: r.key, r, linkedRole, active: isCurrent(r), drag: order && !linkedRole ? drag.events : undefined,
-          copy, project: prefs.projects !== false, branch: prefs.branch, simple: prefs.simple,
+          copy, project: shows('projects'), branch: prefs.branch, simple: prefs.simple,
           onOpen: intent => open(r.agent, r, false, intent),
           onRename: () => setRenaming(r),
           onPin: pinned => pinRow(r, pinned),
-          onRead: () => markRead([r]),
-          onAction: () => decide(r),
+          onRead: row => markRead([row]) || tell(changed),
+          onAction: row => row.group === 'later' ? bringBack(row) : row.bot && botsOnTop ? returnBot(row) : decide(row),
+          onLater: shows('later') && !r.bot ? postpone : undefined,
+          onSettle: decide,
           organize: prefs.groups && !linkedRole && folderMenu(folder, folders, name => organize(r, name)),
         })
         return h(
@@ -979,7 +1255,7 @@ export default {
           ),
           h(DropdownMenuSeparator),
           item('All activity', () => narrow(''), !status),
-          ...['need', 'ready', 'work', 'past'].map((g) =>
+          ...['need', 'ready', 'work', ...(shows('later') ? ['later'] : []), 'past'].map((g) =>
             item(
               groups[g],
               () => {
@@ -991,7 +1267,10 @@ export default {
           ),
           h(DropdownMenuSeparator),
           item('Include bot chats', () => change('hideBots'), !prefs.hideBots),
-          item('Show projects', () => change('projects'), prefs.projects !== false),
+          !prefs.hideBots && item('Bots section', () => change('bots'), shows('bots')),
+          !prefs.hideBots && shows('bots') && item('Fold bots into the button', () => change('botsFolded'), prefs.botsFolded),
+          item('Later section', () => change('later'), shows('later')),
+          item('Show projects', () => change('projects'), shows('projects')),
           item('Show branch', () => change('branch'), prefs.branch),
           item('Simple labels', () => change('simple'), prefs.simple),
           item('Chat groups', () => change('groups'), prefs.groups),
@@ -1100,6 +1379,28 @@ export default {
             avatar(a), h('span',{className:'ha-text'},h('span',{className:'ha-label'},agentName(a)),h('span',{className:'ha-line'},device(a))))),
         ))
       const pastAtFoot = closed.past && !text && !status
+      // Open in place: below Working it would expand out of sight.
+      const laterAtFoot = !text && !status && listed.some(r => r.group === 'later')
+      const footed = (r) => (r.group === 'past' && pastAtFoot) || (r.group === 'later' && laterAtFoot)
+      const botStatus = (a) => {
+        const r = bots.find(r => r.source === sourceKey(a))
+        return r && statusText(r, prefs.simple, copy) && statusLabel(r, prefs.simple, copy)
+      }
+      // Folded, the button speaks for the section. A search or filter always shows its matches.
+      const narrowed = !!text.trim() || !!status
+      const botRows = prefs.botsFolded && !narrowed ? [] : bots.filter(r => visible.includes(r))
+      const foldBots = () => { change('botsFolded'); showAllBots(false) }
+      const botPage = allBots || narrowed ? botRows : botRows.slice(0, 5)
+      const unread = visible.filter((r) => r.fresh && r.group === 'ready' && !r.offline && (!r.dock || botPage.includes(r)))
+      const botSection = botRows.length > 0 && h('section', { key: 'bots', 'aria-label': groups.bots },
+        h('button', { className: 'ha-group', 'aria-expanded': true, disabled: narrowed,
+          title: narrowed ? undefined : 'Fold into the Bot Chat button', onClick: foldBots },
+          groups.bots, h('span', null, botRows.length), icon('ChevronDown', 14)),
+        botPage.map(r => h(Row, { key: r.key, r, active: isCurrent(r), simple: prefs.simple, copy,
+          onOpen: () => open(r.agent, r), onPin: pinned => pinRow(r, pinned), onRead: row => markRead([row]) || tell(changed),
+          onAction: settleBot })),
+        botRows.length > botPage.length &&
+          h('button', { className: 'ha-link', onClick: () => showAllBots(true) }, `Show ${botRows.length - botPage.length} more`))
       return h(
         'div',
         {
@@ -1115,6 +1416,7 @@ export default {
           },
         },
         h('style', null, style),
+        timing && h(LaterDialog, { row: timing, onSave: until => postpone(timing, until), onClose: () => setTiming(null) }),
         renaming && h(NameDialog, { row: renaming, onSave: rename, onClose: () => setRenaming(null) }),
         editing && h(NameDialog, { folder: editing, folders, onSave: saveFolder, onClose: () => editFolder(null) }),
         managing && h(GroupsDialog, { folders, onRemove: f => replaceFolder(f, null), onClose: () => manageGroups(false) }),
@@ -1126,6 +1428,7 @@ export default {
             'div',
             { className: 'ha-tools' },
             !choosing &&
+              !syncPanel &&
               unread.length > 0 &&
               tool(
                 'Mark visible replies as read',
@@ -1175,12 +1478,8 @@ export default {
                 icon(icons.Message ? 'Message' : 'MessageCircle'),
                 h('span', null, 'New chat'),
               ),
-              h(
-                Button,
-                { variant: 'ghost', onClick: () => view('bot') },
-                icon('MessageCircle'),
-                h('span', null, 'Bot Chat'),
-              ),
+              h(BotButton, { bots: bots.filter(r => !machine || machine === r.agent.connectionId), folded: !!prefs.botsFolded && !narrowed, simple: prefs.simple, copy,
+                onPick: () => view('bot'), onOpen: r => open(r.agent, r), onUnfold: foldBots }),
             )),
         !syncPanel && syncWarning && h('button',{className:'ha-pad ha-filter',onClick:()=>showSync(true)},syncWarning),
         draft && !mode && ownsDraft(draft, owner, selected, runtime) &&
@@ -1215,11 +1514,11 @@ export default {
             icon('X', 13),
           ),
         syncPanel ? setup : choosing
-          ? picker(mode, options, choose)
+          ? picker(mode, options, choose, mode === 'bot' ? botStatus : undefined)
           : h(
               'div',
               { className: 'ha-list' },
-              !visible.some((r) => r.group !== 'past' || !pastAtFoot) &&
+              !botSection && !listed.some((r) => !footed(r)) &&
                 h(
                   'div',
                   { className: 'ha-note' },
@@ -1229,7 +1528,8 @@ export default {
                       ? 'No matching activity.'
                       : 'Nothing to review. New work will appear here. Search to add an older chat.',
                 ),
-              ...['need', 'ready', 'work', 'stale', ...(pastAtFoot ? [] : ['past']), 'history'].map(
+              botSection,
+              ...['need', 'ready', 'work', 'stale', ...(laterAtFoot ? [] : ['later']), ...(pastAtFoot ? [] : ['past']), 'history'].map(
                 section,
               ),
               mode === 'search' &&
@@ -1240,7 +1540,9 @@ export default {
                   'Search covers up to 500 chats per agent. Find earlier history in Chats.',
                 ),
             ),
-        !syncPanel && !choosing && pastAtFoot && section('past'),
+        !syncPanel && !choosing && (laterAtFoot
+          ? h('div', { className: 'ha-foot' }, section('later'), pastAtFoot && section('past'))
+          : pastAtFoot && section('past')),
       )
     }
     ctx.register({

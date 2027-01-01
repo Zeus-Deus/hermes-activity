@@ -116,7 +116,7 @@ export async function openBot(host, agent, expectedId, current = () => true) {
       : found
   if (!bot?.id || (expectedId && bot.id !== expectedId)) throw new Error('No matching permanent chat')
   if (!current()) return
-  return host.openSession(bot.resolved_id || bot.id, {
+  await host.openSession(bot.resolved_id || bot.id, {
     profile: route.profile,
     route,
     intent: 'in-place',
@@ -129,6 +129,7 @@ export async function openBot(host, agent, expectedId, current = () => true) {
     expectHistory: (bot.live_message_count ?? bot.message_count ?? 0) > 0,
     tabTitle: 'Bot Chat',
   })
+  return bot
 }
 
 // The compact listing includes a model ID, not its route. A catalog prefix

@@ -1,79 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { agent, find, pane as render } from './pane.mjs'
 
-const agent = { connectionId: 'desk', profile: 'writer', installId: 'one' }
 const endpoint = sessionId => ({ ...agent, targetProfile: 'writer', sessionId })
 const links = ['draft', 'review', 'approval'].map(id => ({ parent: endpoint('plan'), child: endpoint(id) }))
 const sessions = ['draft', 'loose', 'review', 'approval', 'plan'].map(id => ({ id, title: id, message_count: 1, pinned: false }))
-const linkKey = ['hermes-linked-work', 'session-links', 'v1']
+const pane = (t, chats = sessions) => render(t, { chats,
+  live: Object.fromEntries(chats.map(({ id }) => [id, id === 'approval' ? 'waiting' : 'working'])) })
 
-// Render the shipped pane without Electron. Keep SDK elements opaque and
-// expand the plugin's own components to inspect their real event handlers.
-async function pane(t, chats = sessions) {
-  let cursor, render, data, pending, published
-  const state = [], writes = [], effects = [], queries = []
-  const React = {
-    createElement(type, props, ...children) {
-      return typeof type === 'function' ? type(props) : { type, ...props, children: children.flat(Infinity).filter(Boolean) }
-    },
-    useState(initial) {
-      const i = cursor++
-      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial
-      return [state[i], value => { state[i] = typeof value === 'function' ? value(state[i]) : value }]
-    },
-    useMemo: fn => fn(), useRef: current => ({ current }), useEffect: fn => effects.push(fn),
-  }
-  const host = {
-    state: {}, settings: { get() {}, subscribe() {} }, sessions: { pin() {} },
-    agents: async () => ({ agents: [agent] }),
-    listPersistedSessions: async () => ({ sessions: chats }),
-    requestProfile: async (_, method) => {
-      if (method === 'profiles.list') return { install_id: agent.installId, profiles: [] }
-      if (method === 'session.active_list') return { sessions: chats.map(({ id }) =>
-        ({ session_key: id, status: id === 'approval' ? 'waiting' : 'working' })) }
-      return { sessions: [] }
-    },
-  }
-  const SDK = {
-    host, icons: {}, PROFILE_SWATCHES: [], useValue() {},
-    useI18n: () => ({ t: { common: { save: 'Save' }, sidebar: { row: { rename: 'Rename', pin: 'Pin', statusNeedsInput: 'Needs input' } } } }),
-    queryClient: {
-      prefetchQuery(query) { pending = query.queryFn({ signal: new AbortController().signal }) },
-      getQueryData(key) { assert.deepEqual(key, linkKey); return published },
-      removeQueries({ queryKey }) { assert.deepEqual(queryKey, ['hermes-activity', 'fleet']) },
-    },
-    useQuery(query) {
-      if (query.queryKey[0] === 'hermes-activity') return { data }
-      queries.push(query)
-      return { data: SDK.queryClient.getQueryData(query.queryKey) }
-    },
-  }
-  globalThis.fixture = { SDK, React }
-  t.after(() => { delete globalThis.fixture })
-  const code = readFileSync(new URL('../plugin.js', import.meta.url), 'utf8')
-    .replace("import * as SDK from '@hermes/plugin-sdk'", 'const { SDK } = globalThis.fixture; const window = new EventTarget()')
-    .replace(/import \{ createElement as h, (.+) \} from 'react'/, 'const { createElement: h, $1 } = globalThis.fixture.React')
-  const { default: plugin } = await import('data:text/javascript,' + encodeURIComponent(code) + '#' + encodeURIComponent(t.name))
-  plugin.register({
-    register(contribution) { if (contribution.area === 'panes') render = contribution.render },
-    storage: { get: (_, fallback) => fallback, set: (k, v) => writes.push([k, structuredClone(v)]) },
-    onDispose: fn => t.after(fn),
-  })
-  data = await pending
-  return { queries, writes, show(value) {
-    published = value
-    cursor = 0
-    const tree = render()
-    for (const effect of effects.splice(0)) {
-      const cleanup = effect()
-      if (cleanup) t.after(cleanup)
-    }
-    return tree
-  } }
-}
-
-const find = (node, match) => [ ...(match(node) ? [node] : []), ...(node.children || []).flatMap(n => find(n, match)) ]
 const linked = tree => find(tree, node => node['data-linked-group'] !== undefined)
 const roles = tree => find(tree, node => node['data-linked-role']).map(node => node['data-linked-role'])
 const button = tree => find(tree, node => node.className === 'ha-fold')[0]

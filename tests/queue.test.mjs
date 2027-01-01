@@ -85,3 +85,17 @@ test('never serialize chat text or client routing details in the ledger', () => 
   )
   assert.doesNotMatch(JSON.stringify(s.state), /sensitive/)
 })
+
+test('an action from before work started cannot settle its result, even on the same message count', () => {
+  const agent = { connectionId: 'a', profile: 'b' }
+  const look = (state, live) => q.merge(state, [{ agent, rows: [{ id: 'x', message_count: 3, last_active: 9, live }] }], 10).items[0]
+  const state = { started: true, sources: { [q.sourceKey(agent)]: 1 } }
+  const before = { ...look(state) }
+  look(state, 'work')
+  look(state, 'need') // still the same work
+  const after = look(state)
+  assert.deepEqual([before.group, after.group, before.rev === after.rev, after.runs], ['ready', 'ready', true, 1])
+  assert.equal(q.act(state, before, 'settle'), false)
+  assert.equal(q.act(state, before, 'read'), false)
+  assert.equal(q.act(state, after, 'settle'), true)
+})
